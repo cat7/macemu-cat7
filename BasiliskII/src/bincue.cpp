@@ -86,6 +86,8 @@ static int bincue_core_audio_callback(void);
 
 typedef unsigned char uint8;
 
+struct CDDAReader;
+
 // cuefiles can be challenging as some information is
 // implied.  For example, there may a pregap (also postgap)
 // of silence that must be generated.  Here we implement
@@ -111,6 +113,7 @@ typedef struct {
 	int cooked_sector_size; // Actual data bytes per sector (depends on Mode)
 	int header_size;		// Number of bytes used in header
 	int big_endian_audio;   // Expect raw audio samples in big-endian format
+	CDDAReader *cdda;		// Physical disc: audio comes from the drive, not binfh
 } CueSheet;
 
 typedef struct CDPlayer {
@@ -172,6 +175,12 @@ CDPlayer* currently_playing = NULL;
 static SDL_Mutex *player_lock;
 #else
 static SDL_mutex *player_lock;
+#endif
+#if !SDL_VERSION_ATLEAST(3, 0, 0)
+#define SDL_CreateCondition		SDL_CreateCond
+#define SDL_DestroyCondition	SDL_DestroyCond
+#define SDL_WaitCondition		SDL_CondWait
+#define SDL_SignalCondition		SDL_CondSignal
 #endif
 #define LOCK_PLAYER		SDL_LockMutex(player_lock)
 #define UNLOCK_PLAYER	SDL_UnlockMutex(player_lock)
@@ -515,6 +524,221 @@ static bool LoadCueSheet(const char *cuefile, CueSheet *cs)
 #endif
 
 
+/*
+ *  Physical audio CDs: the drive's CD-DA sectors are read digitally and
+ *  played through the same player and mixer as bin/cue images. A reader
+ *  thread keeps a window of sectors ahead of the play position, so a slow
+ *  or spinning-up drive never blocks the audio callback.
+ */
+
+#define CDDA_SECTOR			2352
+#define CDDA_WINDOW			(CD_FRAMES * 8)		// sectors buffered ahead (8 s)
+#define CDDA_CHUNK			26					// sectors per drive read (< 64 KB)
+#define CDDA_LBA_OFFSET		150					// MSF 00:02:00 is LBA 0
+
+struct CDDAReader {
+	cdda_read_func read;		// platform sector reader
+	void *ctx;
+	uint32 end_lba;				// lead-out
+	uint8 toc[804];				// TOC this reader was built from
+	int toc_len;
+
+	SDL_Thread *thread;
+#if SDL_VERSION_ATLEAST(3, 0, 0)
+	SDL_Mutex *lock;
+	SDL_Condition *cond;
+#else
+	SDL_mutex *lock;
+	SDL_cond *cond;
+#endif
+	bool quit;
+	uint8 *window;				// CDDA_WINDOW sectors starting at base
+	uint32 base;				// first sector in the window
+	uint32 count;				// valid sectors in the window
+	uint32 want;				// sector the player wants next (UINT32_MAX: none)
+	uint32 generation;			// bumped when the window is reset
+};
+
+static int cdda_reader_thread(void *arg)
+{
+	CDDAReader *r = (CDDAReader *)arg;
+	uint8 *chunk = (uint8 *)malloc(CDDA_CHUNK * CDDA_SECTOR);
+
+	SDL_LockMutex(r->lock);
+	while (!r->quit) {
+		if (r->want != UINT32_MAX) {
+			// Drop what has been played; restart on a jump
+			if (r->want < r->base || r->want > r->base + r->count) {
+				r->base = r->want;
+				r->count = 0;
+				r->generation++;
+			} else if (r->want - r->base >= CDDA_WINDOW / 4) {
+				// Compact only now and then, not on every audio callback
+				uint32 drop = r->want - r->base;
+				memmove(r->window, r->window + drop * CDDA_SECTOR, (r->count - drop) * CDDA_SECTOR);
+				r->base += drop;
+				r->count -= drop;
+			}
+		}
+		uint32 next = r->base + r->count;
+		if (r->want == UINT32_MAX || r->count >= CDDA_WINDOW || next >= r->end_lba || !chunk) {
+			SDL_WaitCondition(r->cond, r->lock);
+			continue;
+		}
+		uint32 n = CDDA_CHUNK;
+		if (n > CDDA_WINDOW - r->count)
+			n = CDDA_WINDOW - r->count;
+		if (n > r->end_lba - next)
+			n = r->end_lba - next;
+		uint32 gen = r->generation;
+		SDL_UnlockMutex(r->lock);
+
+		bool ok = false;
+		for (int attempt = 0; attempt < 3 && !ok && !r->quit; attempt++) {
+			ok = r->read(r->ctx, next, n, chunk);
+			if (!ok)
+				SDL_Delay(100);
+		}
+		if (!ok) {
+			// Unreadable (scratched) sectors: play silence, keep going
+			D(bug("cdda: read of %u sectors at %u failed\n", n, next));
+			memset(chunk, 0, n * CDDA_SECTOR);
+		}
+
+		SDL_LockMutex(r->lock);
+		if (gen == r->generation && r->base + r->count == next) {
+			memcpy(r->window + r->count * CDDA_SECTOR, chunk, n * CDDA_SECTOR);
+			r->count += n;
+		}
+	}
+	SDL_UnlockMutex(r->lock);
+	free(chunk);
+	return 0;
+}
+
+// Copy up to len bytes of audio at byte offset (LBA * 2352) from the window
+static ssize_t cdda_read(CDDAReader *r, loff_t offset, uint8 *buf, size_t len)
+{
+	if (len == 0)
+		return 0;
+	uint32 lba = (uint32)(offset / CDDA_SECTOR);
+	size_t within = (size_t)(offset % CDDA_SECTOR);
+	size_t got = 0;
+
+	SDL_LockMutex(r->lock);
+	if (lba >= r->base && lba < r->base + r->count) {
+		size_t have = (size_t)(r->base + r->count - lba) * CDDA_SECTOR - within;
+		got = have < len ? have : len;
+		memcpy(buf, r->window + (size_t)(lba - r->base) * CDDA_SECTOR + within, got);
+	}
+	r->want = lba;
+	SDL_SignalCondition(r->cond);
+	SDL_UnlockMutex(r->lock);
+	return got;
+}
+
+static void cdda_reader_free(CDDAReader *r)
+{
+	SDL_LockMutex(r->lock);
+	r->quit = true;
+	SDL_SignalCondition(r->cond);
+	SDL_UnlockMutex(r->lock);
+	SDL_WaitThread(r->thread, NULL);
+	SDL_DestroyCondition(r->cond);
+	SDL_DestroyMutex(r->lock);
+	free(r->window);
+	free(r);
+}
+
+static int toc_length(const uint8 *toc)
+{
+	int len = ((toc[0] << 8) | toc[1]) + 2;
+	return len > 804 ? 804 : len;
+}
+
+bool cdda_toc_matches(void *fh, const uint8 *toc)
+{
+	CueSheet *cs = (CueSheet *)fh;
+	if (!cs || !cs->cdda)
+		return false;
+	int len = toc_length(toc);
+	return len == cs->cdda->toc_len && memcmp(toc, cs->cdda->toc, len) == 0;
+}
+
+void *open_cdda(const uint8 *toc, cdda_read_func read_func, void *ctx)
+{
+#ifdef USE_SDL_AUDIO
+	if (!have_current_output_settings)
+		return NULL;		// no audio output: let the caller fall back
+#endif
+	int len = toc_length(toc);
+	CueSheet *cs = (CueSheet *)calloc(1, sizeof(CueSheet));
+	if (!cs)
+		return NULL;
+	cs->raw_sector_size = cs->cooked_sector_size = CDDA_SECTOR;
+	cs->binfh = -1;
+
+	// SCSI TOC (MSF): 4-byte header, then 8-byte descriptors, lead-out = 0xAA
+	unsigned int leadout = 0;
+	for (const uint8 *d = toc + 4; d + 8 <= toc + len; d += 8) {
+		unsigned int frames = MSFToFrames((MSF){d[5], d[6], d[7]});
+		if (d[2] == 0xAA) {
+			leadout = frames;
+			break;
+		}
+		if (cs->tcnt >= MAXTRACK)
+			break;
+		Track *t = &cs->tracks[cs->tcnt++];
+		t->number = d[2];
+		t->start = frames;
+		t->fileoffset = (loff_t)(frames - CDDA_LBA_OFFSET) * CDDA_SECTOR;
+		// Only the data bit matters to the player (copy/pre-emphasis ignored)
+		t->tcf = (d[1] & DATA) ? DATA : AUDIO;
+	}
+	if (cs->tcnt == 0 || leadout <= CDDA_LBA_OFFSET) {
+		free(cs);
+		return NULL;
+	}
+	for (int i = 0; i < cs->tcnt; i++) {
+		unsigned int end = (i + 1 < cs->tcnt) ? cs->tracks[i + 1].start : leadout;
+		cs->tracks[i].length = end > cs->tracks[i].start ? end - cs->tracks[i].start : 0;
+	}
+	cs->length = leadout;
+
+	CDDAReader *r = (CDDAReader *)calloc(1, sizeof(CDDAReader));
+	if (r)
+		r->window = (uint8 *)malloc(CDDA_WINDOW * CDDA_SECTOR);
+	if (!r || !r->window) {
+		if (r)
+			free(r);
+		free(cs);
+		return NULL;
+	}
+	r->read = read_func;
+	r->ctx = ctx;
+	r->end_lba = leadout - CDDA_LBA_OFFSET;
+	memcpy(r->toc, toc, len);
+	r->toc_len = len;
+	r->want = UINT32_MAX;
+	r->lock = SDL_CreateMutex();
+	r->cond = SDL_CreateCondition();
+	r->thread = SDL_CreateThread(cdda_reader_thread, "cdda_reader", r);
+	cs->cdda = r;
+
+	CDPlayer *player = (CDPlayer *)calloc(1, sizeof(CDPlayer));
+	player->cs = cs;
+	player->audiofh = -1;
+	player->audiostatus = CDROM_AUDIO_INVALID;
+#ifdef USE_SDL_AUDIO
+	OpenPlayerStream(player);
+#endif
+	if (player->audio_enabled)
+		player->audiostatus = CDROM_AUDIO_NO_STATUS;
+	players.push_back(player);
+	D(bug("open_cdda: %d tracks, lead-out %u\n", cs->tcnt, leadout));
+	return cs;
+}
+
 void *open_bincue(const char *name)
 {
 	CueSheet *cs = (CueSheet *) malloc(sizeof(CueSheet));
@@ -560,13 +784,17 @@ void close_bincue(void *fh)
 	CDPlayer *player = CSToPlayer(cs);
 
 	if (cs && player) {
+		LOCK_PLAYER;
 		if (player == currently_playing) {
 			CDStop_bincue(fh);
 			assert(currently_playing == NULL);
 		}
 
 		players.remove(player);
+		UNLOCK_PLAYER;
 
+		if (cs->cdda)
+			cdda_reader_free(cs->cdda);
 		free(cs);
 #ifdef USE_SDL_AUDIO
 		ClosePlayerStream(player);
@@ -1055,9 +1283,8 @@ static uint8 *fill_buffer(int stream_len, CDPlayer* player)
 			}
 			current_read_bytes_limit = full_read_bytes_limit;
 
-			if (lseek(player->audiofh,
-					  player->fileoffset + player->audioposition - player->silence,
-						  SEEK_SET) < 0)
+			loff_t read_at = player->fileoffset + player->audioposition - player->silence;
+			if (!player->cs->cdda && lseek(player->audiofh, read_at, SEEK_SET) < 0)
 				return NULL;
 
 			if (available < 0) {
@@ -1066,10 +1293,19 @@ static uint8 *fill_buffer(int stream_len, CDPlayer* player)
 			}
 
 			ssize_t ret = 0;
-			if ((ret = read(player->audiofh, &buf[offset], available)) >= 0) {
+			if (player->cs->cdda)
+				ret = cdda_read(player->cs->cdda, read_at, &buf[offset], available);
+			else
+				ret = read(player->audiofh, &buf[offset], available);
+			if (ret >= 0) {
+				bool underrun = player->cs->cdda && ret < available;
 				player->audioposition += ret;
 				offset += ret;
 				available -= ret;
+				// The drive hasn't delivered yet: hold the position
+				// (play silence) rather than skip the missing audio
+				if (underrun)
+					available = 0;
 			}
 
 			if ((int)player->audioposition + jump_bytes_after < 0) {
@@ -1105,6 +1341,10 @@ void MixAudio_bincue(uint8 *stream, int dest_stream_len)
 		LOCK_PLAYER;
 
 		CDPlayer *player = currently_playing;
+		if (!player) {	// stopped while we waited for the lock
+			UNLOCK_PLAYER;
+			return;
+		}
 
 		OutputSettings & o = current_output_settings;
 

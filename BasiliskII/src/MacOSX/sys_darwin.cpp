@@ -399,7 +399,7 @@ bool DarwinCDReadTOC(char *name, uint8 *toc)
 	*c = '\0';						// and truncate the string
 
 	fd = open(devname, O_RDONLY);
-	if ( ! fd )
+	if ( fd < 0 )
 	{
 		printf("Failed to open CD device %s for ioctl\n", devname);
 		free(devname);
@@ -439,3 +439,27 @@ bool DarwinCDReadTOC(char *name, uint8 *toc)
 	return true;
 }
 #endif
+
+
+/*
+ *  Read count raw CD-DA sectors (2352 bytes each) starting at lba from the
+ *  whole-disc device fd (used to play audio CDs digitally)
+ */
+
+bool DarwinCDReadCDDA(int fd, uint32 lba, uint32 count, uint8 *buf)
+{
+	if (fd < 0)
+		return false;
+	dk_cd_read_t r;
+	memset(&r, 0, sizeof(r));
+	r.offset = (uint64_t)lba * kCDSectorSizeCDDA;
+	r.sectorArea = kCDSectorAreaUser;
+	r.sectorType = kCDSectorTypeCDDA;
+	r.bufferLength = count * kCDSectorSizeCDDA;
+	r.buffer = buf;
+	if (ioctl(fd, DKIOCCDREAD, &r) < 0) {
+		D(bug("ioctl(DKIOCCDREAD) at %u failed: %s\n", lba, strerror(errno)));
+		return false;
+	}
+	return r.bufferLength == count * kCDSectorSizeCDDA;
+}

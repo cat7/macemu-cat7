@@ -30,6 +30,13 @@ extern size_t read_bincue(void *, void *, loff_t,  size_t);
 extern loff_t size_bincue(void *);
 extern void close_bincue(void *);
 
+// Physical audio CD played digitally: read_func reads count raw 2352-byte
+// CD-DA sectors starting at lba (blocking, called on a reader thread).
+// The handle works with the *_bincue player calls and close_bincue().
+typedef bool (*cdda_read_func)(void *ctx, uint32 lba, uint32 count, uint8 *buf);
+extern void *open_cdda(const uint8 *toc, cdda_read_func read_func, void *ctx);
+extern bool cdda_toc_matches(void *, const uint8 *toc);
+
 extern bool GetPosition_bincue(void *, uint8 *);
 
 extern bool CDPlay_bincue(void *, uint8, uint8,

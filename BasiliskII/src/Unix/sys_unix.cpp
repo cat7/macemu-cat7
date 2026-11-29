@@ -60,6 +60,9 @@
 
 #if defined(BINCUE)
 #include "bincue.h"
+#if defined(__APPLE__) && defined(__MACH__)
+#define CDDA_DIGITAL 1	// play physical audio CDs by reading CD-DA sectors
+#endif
 #endif
 
 
@@ -106,6 +109,9 @@ struct mac_file_handle {
 	bool is_bincue;		// Flag: BIN CUE file
 	void *bincue_fd;
 #endif
+#if defined(CDDA_DIGITAL)
+	void *cdda;			// Digital audio player for a physical CD (or NULL)
+#endif
 };
 
 // Open file handles
@@ -119,6 +125,9 @@ static open_mac_file_handle *open_mac_file_handles = NULL;
 static mac_file_handle *first_floppy = NULL;
 
 // Prototypes
+#if defined(CDDA_DIGITAL)
+static void cdda_close(mac_file_handle *fh);
+#endif
 static void cdrom_close(mac_file_handle *fh);
 static bool cdrom_open(mac_file_handle *fh, const char *path = NULL);
 
@@ -731,6 +740,9 @@ void Sys_close(void *arg)
 	if (fh->is_bincue)
 		close_bincue(fh->bincue_fd);
 #endif
+#if defined(CDDA_DIGITAL)
+	cdda_close(fh);
+#endif
 	if (fh->generic_disk)
 		delete fh->generic_disk;
 
@@ -873,6 +885,9 @@ void SysEject(void *arg)
 	}
 #elif defined(__APPLE__) && defined(__MACH__)
 	if (fh->is_cdrom && fh->is_media_present) {
+#if defined(CDDA_DIGITAL)
+		cdda_close(fh);
+#endif
 		close(fh->fd);
 		fh->fd = -1;
 		if (ioctl(fh->ioctl_fd, DKIOCEJECT) < 0) {
@@ -1203,6 +1218,53 @@ bool SysCDReadTOC(void *arg, uint8 *toc)
 }
 
 
+#if defined(CDDA_DIGITAL)
+/*
+ *  macOS has no analog CD playback ioctls. Audio CDs are played digitally:
+ *  CD-DA sectors are read with DKIOCCDREAD and mixed into the SDL audio
+ *  output by the bincue player.
+ */
+
+extern bool DarwinCDReadCDDA(int fd, uint32 lba, uint32 count, uint8 *buf);
+
+static bool cdda_read_sectors(void *ctx, uint32 lba, uint32 count, uint8 *buf)
+{
+	mac_file_handle *fh = (mac_file_handle *)ctx;
+	return DarwinCDReadCDDA(fh->ioctl_fd, lba, count, buf);
+}
+
+static void cdda_close(mac_file_handle *fh)
+{
+	if (fh->cdda) {
+		close_bincue(fh->cdda);
+		fh->cdda = NULL;
+	}
+}
+
+// Digital player for the disc in the drive; check_disc rebuilds it if the
+// TOC changed (another disc was inserted)
+static void *cdda_player(mac_file_handle *fh, bool check_disc)
+{
+	if (!fh->is_cdrom || !fh->is_media_present) {
+		cdda_close(fh);
+		return NULL;
+	}
+	if (fh->cdda && !check_disc)
+		return fh->cdda;
+	uint8 toc[804];
+	if (!SysCDReadTOC(fh, toc)) {
+		cdda_close(fh);
+		return NULL;
+	}
+	if (fh->cdda && !cdda_toc_matches(fh->cdda, toc))
+		cdda_close(fh);
+	if (!fh->cdda)
+		fh->cdda = open_cdda(toc, cdda_read_sectors, fh);
+	return fh->cdda;
+}
+#endif
+
+
 /*
  *  Read CD-ROM position data (Sub-Q Channel, 16 bytes, see SCSI standard)
  */
@@ -1216,6 +1278,10 @@ bool SysCDGetPosition(void *arg, uint8 *pos)
 #if defined(BINCUE)
 	if (fh->is_bincue)
 		return GetPosition_bincue(fh->bincue_fd, pos);
+#endif
+#if defined(CDDA_DIGITAL)
+	if (void *cd = cdda_player(fh, false))
+		return GetPosition_bincue(cd, pos);
 #endif
 
 	if (fh->is_cdrom) {
@@ -1287,6 +1353,10 @@ bool SysCDPlay(void *arg, uint8 start_m, uint8 start_s, uint8 start_f, uint8 end
 	if (fh->is_bincue)
 		return CDPlay_bincue(fh->bincue_fd, start_m, start_s, start_f, end_m, end_s, end_f);
 #endif
+#if defined(CDDA_DIGITAL)
+	if (void *cd = cdda_player(fh, true))
+		return CDPlay_bincue(cd, start_m, start_s, start_f, end_m, end_s, end_f);
+#endif
 
 	if (fh->is_cdrom) {
 #if defined(__linux__)
@@ -1329,6 +1399,10 @@ bool SysCDPause(void *arg)
 	if (fh->is_bincue)
 		return CDPause_bincue(fh->bincue_fd);
 #endif
+#if defined(CDDA_DIGITAL)
+	if (fh->cdda)
+		return CDPause_bincue(fh->cdda);
+#endif
 
 	if (fh->is_cdrom) {
 #if defined(__linux__)
@@ -1356,6 +1430,10 @@ bool SysCDResume(void *arg)
 #if defined(BINCUE)
 	if (fh->is_bincue)
 		return CDResume_bincue(fh->bincue_fd);
+#endif
+#if defined(CDDA_DIGITAL)
+	if (fh->cdda)
+		return CDResume_bincue(fh->cdda);
 #endif
 
 
@@ -1386,6 +1464,10 @@ bool SysCDStop(void *arg, uint8 lead_out_m, uint8 lead_out_s, uint8 lead_out_f)
 	if (fh->is_bincue)
 		return CDStop_bincue(fh->bincue_fd);
 #endif
+#if defined(CDDA_DIGITAL)
+	if (fh->cdda)
+		return CDStop_bincue(fh->cdda);
+#endif
 
 
 	if (fh->is_cdrom) {
@@ -1415,6 +1497,10 @@ bool SysCDScan(void *arg, uint8 start_m, uint8 start_s, uint8 start_f, bool reve
 	if (fh->is_bincue)
 		return CDScan_bincue(fh->bincue_fd,start_m,start_s,start_f,reverse);
 #endif
+#if defined(CDDA_DIGITAL)
+	if (void *cd = cdda_player(fh, true))
+		return CDScan_bincue(cd,start_m,start_s,start_f,reverse);
+#endif
 	
 	// Not supported outside bincue
 	return false;
@@ -1434,6 +1520,12 @@ void SysCDSetVolume(void *arg, uint8 left, uint8 right)
 #if defined(BINCUE)
 	if (fh->is_bincue)
 		CDSetVol_bincue(fh->bincue_fd,left,right);
+#endif
+#if defined(CDDA_DIGITAL)
+	if (void *cd = cdda_player(fh, false)) {
+		CDSetVol_bincue(cd,left,right);
+		return;
+	}
 #endif
 
 	if (fh->is_cdrom) {
@@ -1467,6 +1559,12 @@ void SysCDGetVolume(void *arg, uint8 &left, uint8 &right)
 #if defined(BINCUE)
 	if (fh->is_bincue)
 		CDGetVol_bincue(fh->bincue_fd,&left,&right);
+#endif
+#if defined(CDDA_DIGITAL)
+	if (void *cd = cdda_player(fh, false)) {
+		CDGetVol_bincue(cd,&left,&right);
+		return;
+	}
 #endif
 	
 	if (fh->is_cdrom) {
