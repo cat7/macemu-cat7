@@ -380,6 +380,23 @@ void DarwinAddSerialPrefs(void)
  *  Read CD-ROM TOC (binary MSF format, 804 bytes max.)
  */
 
+// Read the TOC (SCSI format, MSF addresses) through an open whole-disc device
+bool DarwinCDReadTOCFromFD(int fd, uint8 *toc)
+{
+	if (fd < 0)
+		return false;
+	dk_cd_read_toc_t TOCrequest;
+	memset(&TOCrequest, 0, sizeof(TOCrequest));
+	TOCrequest.buffer = toc;
+	TOCrequest.bufferLength = 804;
+	TOCrequest.formatAsTime = kCDTrackInfoAddressTypeTrackNumber;
+	if (ioctl(fd, DKIOCCDREADTOC, &TOCrequest) < 0) {
+		D(bug("ioctl(DKIOCCDREADTOC) failed: %s\n", strerror(errno)));
+		return false;
+	}
+	return TOCrequest.bufferLength >= sizeof(CDTOC);
+}
+
 bool DarwinCDReadTOC(char *name, uint8 *toc)
 {
 	char				*c, *devname;

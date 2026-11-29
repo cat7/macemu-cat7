@@ -257,9 +257,16 @@ void SysAddCDROMPrefs(void)
 	if (PrefsFindBool("nocdrom"))
 		return;
 
+	// This runs on every start: add each drive once
 	char rootdir[] = "C:\\";
 	for (; rootdir[0] <= 'Z'; rootdir[0]++) {
-		if (GetDriveTypeA(rootdir) == DRIVE_CDROM)
+		if (GetDriveTypeA(rootdir) != DRIVE_CDROM)
+			continue;
+		bool listed = false;
+		const char *str;
+		for (int i = 0; !listed && (str = PrefsFindString("cdrom", i)) != NULL; i++)
+			listed = _stricmp(str, rootdir) == 0;
+		if (!listed)
 			PrefsAddString("cdrom", rootdir);
 	}
 }
