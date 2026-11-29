@@ -1125,7 +1125,16 @@ void driver_base::init()
 	sdl_palette->colors[1] = (SDL_Color){ .r = 0, .g = 0, .b = 0, .a = 255 };
 	SDL_SetSurfacePalette(s, sdl_palette);
 
-	if (PrefsFindBool("init_grab") && !PrefsFindBool("hardcursor")) grab_mouse();
+	if (PrefsFindBool("init_grab") && !PrefsFindBool("hardcursor")) {
+		grab_mouse();
+#ifdef _WIN32
+		// SDL only delivers relative motion while the window has keyboard
+		// focus, and drops plain motion events for a relative-mode window.
+		// A window started by the settings GUI (which has already closed)
+		// may not be allowed to the front, so ask for it explicitly.
+		SDL_RaiseWindow(sdl_window);
+#endif
+	}
 }
 
 void driver_base::adapt_to_video_mode() {
@@ -2331,6 +2340,13 @@ static void handle_events(void)
 			// Mouse button
 			case SDL_EVENT_MOUSE_BUTTON_DOWN: {
 				unsigned int button = event.button.button;
+#ifdef _WIN32
+				// Grabbed but never got focus (see init_grab): the pointer
+				// stays frozen until the window is activated. A click is
+				// user input, so Windows lets us take the foreground now.
+				if (mouse_grabbed && SDL_GetKeyboardFocus() != sdl_window)
+					SDL_RaiseWindow(sdl_window);
+#endif
 				if (button == SDL_BUTTON_LEFT)
 					ADBMouseDown(0);
 				else if (button == SDL_BUTTON_RIGHT)

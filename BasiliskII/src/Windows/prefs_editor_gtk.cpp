@@ -2694,6 +2694,10 @@ int main(int argc, char *argv[])
 			_tcscpy(b2_path, path);
 			_tcscat(b2_path, TEXT(PROGRAM_NAME));
 			_tcscat(b2_path, TEXT(".exe"));
+			// Our window is gone, so the emulator would otherwise not be
+			// allowed to the foreground; without focus SDL keeps a grabbed
+			// mouse (init_grab) from moving.
+			AllowSetForegroundWindow(ASFW_ANY);
 			HINSTANCE h = ShellExecute(GetDesktopWindow(), TEXT("open"),
 									   b2_path, TEXT(""), path, SW_SHOWNORMAL);
 			if ((int)h <= 32)
