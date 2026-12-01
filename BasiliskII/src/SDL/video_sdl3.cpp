@@ -713,20 +713,19 @@ static float get_mag_rate()
 	return m < 1 ? 1 : m > 4 ? 4 : m;
 }
 
-// Window size per Mac pixel: the "mag_rate" pref, and on Windows also the
-// display scale (e.g. 1.5 at 150%). SDL3 makes the process DPI aware there and
-// sizes windows in physical pixels, so without it the window would not follow
-// the Windows display setting.
-static float get_window_scale()
-{
-	float m = get_mag_rate();
 #ifdef WIN32
-	float s = sdl_window ? SDL_GetWindowDisplayScale(sdl_window) : SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
-	if (s > 0)
-		m *= s;
-#endif
-	return m;
+// Where SDL2 put a centered window: in the middle of the whole display. SDL3
+// centers on the area above the taskbar instead, which put the window higher.
+static void get_centered_window_pos(SDL_DisplayID display, int w, int h, int *x, int *y)
+{
+	SDL_Rect r;
+	if (SDL_GetDisplayBounds(display, &r)) {
+		*x = r.x + (r.w - w) / 2;
+		*y = r.y + (r.h - h) / 2;
+	} else
+		*x = *y = SDL_WINDOWPOS_CENTERED;
 }
+#endif
 
 static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flags, int pitch)
 {
@@ -744,8 +743,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		window_width = sdl_display_width();
 		window_height = sdl_display_height();
 	}
-	// Fullscreen sizes are already in display pixels
-	const float m = (flags & SDL_WINDOW_FULLSCREEN) ? get_mag_rate() : get_window_scale();
+	const float m = get_mag_rate();
 	window_width = (int)(m * window_width);
 	window_height = (int)(m * window_height);
 
@@ -772,11 +770,20 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			SDL_SetHint("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
 		}
 #endif
-		sdl_window = SDL_CreateWindow(
-			"",
-			window_width,
-			window_height,
-			window_flags);
+		int x = SDL_WINDOWPOS_UNDEFINED, y = SDL_WINDOWPOS_UNDEFINED;
+#ifdef WIN32
+		if (!(window_flags & SDL_WINDOW_FULLSCREEN))
+			get_centered_window_pos(SDL_GetPrimaryDisplay(), window_width, window_height, &x, &y);
+#endif
+		SDL_PropertiesID props = SDL_CreateProperties();
+		SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "");
+		SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, x);
+		SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, y);
+		SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, window_width);
+		SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, window_height);
+		SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, window_flags);
+		sdl_window = SDL_CreateWindowWithProperties(props);
+		SDL_DestroyProperties(props);
 		if (!sdl_window) {
 			shutdown_sdl_video();
 			return NULL;
@@ -1723,9 +1730,13 @@ static void do_toggle_fullscreen(void)
 			display_type = DISPLAY_WINDOW;
 			SDL_SetWindowFullscreen(sdl_window, false);
 			const VIDEO_MODE &mode = drv->mode;
-			float m = get_window_scale();
+			float m = get_mag_rate();
 			SDL_SetWindowSize(sdl_window, m * VIDEO_MODE_X, m * VIDEO_MODE_Y);
-#ifndef SDL_PLATFORM_MACOS
+#ifdef WIN32
+			int x, y;
+			get_centered_window_pos(SDL_GetDisplayForWindow(sdl_window), m * VIDEO_MODE_X, m * VIDEO_MODE_Y, &x, &y);
+			SDL_SetWindowPosition(sdl_window, x, y);
+#elif !defined(SDL_PLATFORM_MACOS)
 			SDL_SetWindowPosition(sdl_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 #endif
 		} else {
@@ -2031,7 +2042,7 @@ static bool is_cursor_in_mac_screen()
 		deltaY = (int)cursorY - windowY;
 		D(bug("cursor relative {%d,%d}\n", deltaX, deltaY));
 		const VIDEO_MODE &mode = drv->mode;
-		float m = get_window_scale();
+		float m = get_mag_rate();
 		out = deltaX >= 0 && deltaX < VIDEO_MODE_X * m &&
 				deltaY >= 0 && deltaY < VIDEO_MODE_Y * m;
 		D(bug("cursor in window? %s\n", out? "yes" : "no"));

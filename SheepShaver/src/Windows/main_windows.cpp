@@ -307,6 +307,12 @@ int main(int argc, char **argv)
 	sdl_flags |= SDL_INIT_AUDIO;
 #endif
 	assert(sdl_flags != 0);
+#if SDL_VERSION_ATLEAST(3, 0, 0)
+	// Stay DPI unaware like the SDL2 build, so Windows scales the window to the
+	// display setting (e.g. 150%). SDL3 would otherwise declare per-monitor
+	// awareness and size the window in physical pixels.
+	SDL_SetHint("SDL_WINDOWS_DPI_AWARENESS", "unaware");
+#endif
 	if (SDL_Init(sdl_flags) == -1) {
 		char str[256];
 		sprintf(str, "Could not initialize SDL: %s.\n", SDL_GetError());
