@@ -292,6 +292,30 @@ extern void SysMediaArrived(void);
 extern void SysMediaRemoved(void);
 extern HWND GetMainWindowHandle(void);
 
+// SDL takes keyboard focus, and with it the relative motion of a grabbed
+// mouse, only if the window is already the foreground window when it gets
+// WM_ACTIVATE. A window that forced itself to the front (see SDL_RaiseWindow
+// in init_sdl_video; e.g. when started from the settings GUI) is activated
+// before it becomes the foreground window, so SDL left it unfocused and the
+// grabbed pointer did not move. Once the window is in front, move the focus
+// away and back so that SDL sees WM_SETFOCUS again. Must run on the thread
+// that created the window.
+static void sync_sdl_focus(void)
+{
+	if (!sdl_window || SDL_GetKeyboardFocus() == sdl_window)
+		return;
+	static Uint64 last_try = 0;
+	const Uint64 now = SDL_GetTicks();
+	if (now - last_try < 1000)
+		return;
+	HWND hwnd = GetMainWindowHandle();
+	if (hwnd && GetForegroundWindow() == hwnd && GetWindowThreadProcessId(hwnd, NULL) == GetCurrentThreadId()) {
+		last_try = now;
+		SetFocus(NULL);
+		SetFocus(hwnd);
+	}
+}
+
 static LRESULT CALLBACK windows_message_handler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
 	switch (msg) {
@@ -1132,16 +1156,7 @@ void driver_base::init()
 	sdl_palette->colors[1] = (SDL_Color){ .r = 0, .g = 0, .b = 0, .a = 255 };
 	SDL_SetSurfacePalette(s, sdl_palette);
 
-	if (PrefsFindBool("init_grab") && !PrefsFindBool("hardcursor")) {
-		grab_mouse();
-#ifdef _WIN32
-		// SDL only delivers relative motion while the window has keyboard
-		// focus, and drops plain motion events for a relative-mode window.
-		// A window started by the settings GUI (which has already closed)
-		// may not be allowed to the front, so ask for it explicitly.
-		SDL_RaiseWindow(sdl_window);
-#endif
-	}
+	if (PrefsFindBool("init_grab") && !PrefsFindBool("hardcursor")) grab_mouse();
 }
 
 void driver_base::adapt_to_video_mode() {
@@ -1806,6 +1821,10 @@ void VideoVBL(void)
 	if (emerg_quit)
 		QuitEmulator();
 
+#ifdef WIN32
+	sync_sdl_focus();
+#endif
+
 #ifdef VIDEO_CHROMAKEY
 	if (display_type == DISPLAY_CHROMAKEY)
 		make_window_transparent(sdl_window);
@@ -1830,6 +1849,9 @@ void VideoInterrupt(void)
 {
 	// We must fill in the events queue in the same thread that did call SDL_SetVideoMode()
 	SDL_PumpEvents();
+#ifdef WIN32
+	sync_sdl_focus();
+#endif
 
 	// Emergency quit requested? Then quit
 	if (emerg_quit)
@@ -2351,13 +2373,6 @@ static void handle_events(void)
 			// Mouse button
 			case SDL_EVENT_MOUSE_BUTTON_DOWN: {
 				unsigned int button = event.button.button;
-#ifdef _WIN32
-				// Grabbed but never got focus (see init_grab): the pointer
-				// stays frozen until the window is activated. A click is
-				// user input, so Windows lets us take the foreground now.
-				if (mouse_grabbed && SDL_GetKeyboardFocus() != sdl_window)
-					SDL_RaiseWindow(sdl_window);
-#endif
 				if (button == SDL_BUTTON_LEFT)
 					ADBMouseDown(0);
 				else if (button == SDL_BUTTON_RIGHT)
