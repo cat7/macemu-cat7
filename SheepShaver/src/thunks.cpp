@@ -98,6 +98,8 @@ uint32 NativeOpcode(int selector)
   	case NATIVE_MAKE_EXECUTABLE:
 	case NATIVE_USB_UIM:
 	case NATIVE_USB_IRQ:
+	case NATIVE_RAVE_METHOD:
+	case NATIVE_RAVE_SELFTEST:
 		opcode = POWERPC_NATIVE_OP(1, selector);
 		break;
 	default:

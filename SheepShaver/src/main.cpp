@@ -47,6 +47,7 @@
 #include "vm_alloc.h"
 #include "sigsegv.h"
 #include "thunks.h"
+#include "rave.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -257,6 +258,7 @@ bool InitAll(const char *vmdir)
 #else
 	WriteMacInt32(XLM_USB_UIM, 0);	// needs r11, only available with the PPC emulator
 #endif
+	WriteMacInt32(XLM_RAVE_GETMETHOD, RaveInit());	// host RAVE engine, for the SheepShaver RAVE extension
 	D(bug("Low Memory initialized\n"));
 
 #if ENABLE_MON
@@ -324,6 +326,9 @@ void ExitAll(void)
 	CDROMExit();
 	DiskExit();
 	SonyExit();
+
+	// Free RAVE draw contexts and textures
+	RaveExit();
 
 	// Delete thunks
 	ThunksExit();

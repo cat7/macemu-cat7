@@ -39,6 +39,7 @@
 #include "serial.h"
 #include "ether.h"
 #include "timer.h"
+#include "rave.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1083,6 +1084,23 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 	case NATIVE_USB_IRQ:			// USB transfers finished on the host
 		USBInterrupt();
 		break;
+	case NATIVE_RAVE_SELFTEST:		// from RaveIdle(), through ExecuteNative()
+		RaveSelfTest();
+		break;
+	case NATIVE_RAVE_METHOD: {		// RAVE engine or draw method: slot number in r11
+		RaveGuestCall call;
+		for (int i = 0; i < 8; i++)
+			call.r[i] = gpr(3 + i);
+		for (int i = 0; i < 13; i++)
+			call.f[i] = fpr(1 + i);
+		call.sp = gpr(1);
+		RaveGuestResult res;
+		RaveMethod(gpr(11), &call, &res);
+		gpr(3) = res.r3;
+		if (res.is_float)
+			fpr(1) = res.f1;
+		break;
+	}
 	case NATIVE_ETHER_AO_GET_HWADDR:
 		AO_get_ethernet_address(gpr(3));
 		break;

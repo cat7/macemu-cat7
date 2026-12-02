@@ -63,5 +63,6 @@
 #define XLM_ETHER_RSRV 0x28d4			// Pointer to ethernet ether_rsrv() function
 #define XLM_VIDEO_DOIO 0x28d8			// Pointer to video DoDriverIO() function
 #define XLM_USB_UIM 0x28dc				// Pointer to USB UIM dispatcher (slot number in r11)
+#define XLM_RAVE_GETMETHOD 0x28e0		// TVECT of the host RAVE engine's getMethod (0: no engine)
 
 #endif

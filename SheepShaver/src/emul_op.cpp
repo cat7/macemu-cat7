@@ -46,6 +46,7 @@
 #include "user_strings.h"
 #include "emul_op.h"
 #include "thunks.h"
+#include "rave.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -290,6 +291,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			TimerReset();
 			MacOSUtilReset();
 			EtherResetCachedAllocation();
+			RaveReset();
 			ether_reset();
 			AudioReset();
 #ifdef USE_SDL_AUDIO
@@ -493,6 +495,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			break;
 
 		case OP_IDLE_TIME:
+			RaveIdle();
 			// Sleep if no events pending
 			if (ReadMacInt32(0x14c) == 0)
 				idle_wait();
@@ -500,6 +503,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			break;
 
 		case OP_IDLE_TIME_2:
+			RaveIdle();
 			// Sleep if no events pending
 			if (ReadMacInt32(0x14c) == 0)
 				idle_wait();

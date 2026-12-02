@@ -53,6 +53,9 @@ prefs_desc common_prefs_items[] = {
 	{"nosound", TYPE_BOOLEAN, false,    "don't enable sound output"},
 	{"usbuim", TYPE_BOOLEAN, false,     "install the experimental USB UIM"},
 	{"usbdevice", TYPE_STRING, true,    "host USB device to pass through, VVVV:PPPP (needs usbuim)"},
+	{"rave", TYPE_BOOLEAN, false,       "offer the host RAVE 3D engine (needs SheepShaver RAVE in Extensions)"},
+	{"ravetrace", TYPE_BOOLEAN, false,  "print every RAVE engine call"},
+	{"ravetest", TYPE_BOOLEAN, false,   "draw through the guest's RAVE manager once after startup"},
 	{"nogui", TYPE_BOOLEAN, false,      "disable GUI"},
 	{"noclipconversion", TYPE_BOOLEAN, false, "don't convert clipboard contents"},
 	{"ignoresegv", TYPE_BOOLEAN, false, "ignore illegal memory accesses"},
@@ -98,6 +101,9 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("nonet", false);
 	PrefsAddBool("nosound", false);
 	PrefsAddBool("usbuim", false);
+	PrefsAddBool("rave", true);
+	PrefsAddBool("ravetrace", false);
+	PrefsAddBool("ravetest", false);
 	PrefsAddInt32("soundingain", 100);
 	PrefsAddBool("nogui", false);
 	PrefsAddBool("noclipconversion", false);
