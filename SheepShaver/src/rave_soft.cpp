@@ -49,6 +49,14 @@ struct SoftCtx {
 	std::vector<float> depth;
 };
 
+static uint64 st_tris, st_tested, st_zrange, st_depth, st_drawn;
+
+void RaveBackendTakeStats(uint64 out[5])
+{
+	out[0] = st_tris; out[1] = st_tested; out[2] = st_zrange; out[3] = st_depth; out[4] = st_drawn;
+	st_tris = st_tested = st_zrange = st_depth = st_drawn = 0;
+}
+
 void *RaveTexNew(int levels, const int *w, const int *h, const uint8 *const *rgba)
 {
 	if (levels < 1 || levels > 16)
@@ -260,6 +268,7 @@ static void draw_triangle(SoftCtx *c, const RaveBatch *b, const RaveVertex *v0, 
 		area = -area;
 	}
 	const float x0 = v0->x, y0 = v0->y, x1 = v1->x, y1 = v1->y, x2 = v2->x, y2 = v2->y;
+	st_tris++;
 
 	// Bounding box of the covered pixel centres
 	float minx = x0 < x1 ? x0 : x1; if (x2 < minx) minx = x2;
@@ -314,13 +323,19 @@ static void draw_triangle(SoftCtx *c, const RaveBatch *b, const RaveVertex *v0, 
 			if ((e0 == 0.0f && !tl12) || (e1 == 0.0f && !tl20) || (e2 == 0.0f && !tl01))
 				continue;
 			const float l1 = e1 * inv_area, l2 = e2 * inv_area;
+			st_tested++;
 #define ATTR(i) (a0[i] + l1 * d1[i] + l2 * d2[i])
 			const float z = ATTR(A_Z);
-			if (z < 0.0f || z > 1.0f)
+			if (z < 0.0f || z > 1.0f) {
+				st_zrange++;
 				continue;		// outside the depth range: clipped
+			}
 			const size_t pi = (size_t)py * (size_t)c->w + (size_t)px;
-			if (test_depth && !depth_pass(b->zfunc, z, c->depth[pi]))
+			if (test_depth && !depth_pass(b->zfunc, z, c->depth[pi])) {
+				st_depth++;
 				continue;
+			}
+			st_drawn++;
 
 			float col[4] = { ATTR(A_R), ATTR(A_G), ATTR(A_B), ATTR(A_A) };
 			const float w = ATTR(A_W);

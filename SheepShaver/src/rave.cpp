@@ -54,6 +54,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <stdlib.h>
 #include <math.h>
 #include <time.h>
 #include <vector>
@@ -169,6 +170,17 @@ static const char kEngineName[] = "SheepShaver";
 static const uint32 kEngineVendor = 0x53686565;		// 'Shee'
 
 static bool rave_trace;
+static bool rave_stats;
+static bool rave_detail;		// log every draw call of the current frame
+
+// Diagnostics (pref "ravestats"): what each draw context was asked to do
+struct RaveStats {
+	uint32 calls[kQADrawMethodCount];
+	uint32 verts;
+	float zmin, zmax, wmin, wmax;
+	uint32 zfuncs, blends, texops, textured, fogs;
+	void reset() { memset(this, 0, sizeof *this); zmin = wmin = 1e30f; zmax = wmax = -1e30f; }
+};
 
 
 /*
@@ -223,8 +235,9 @@ static float rf32(uint32 addr)
 
 /*
  *  Textures and colour tables. The guest gets opaque TQATexture * / TQAColorTable *
- *  values; ours are small integers (index + 1). Image data is copied when the texture
- *  is created, so TextureDetach has nothing to wait for.
+ *  values; ours are small integers (index + 1). The image memory passed to TextureNew
+ *  stays the engine's until TextureDetach, and programs may fill it after TextureNew
+ *  (QuickDraw 3D does), so until then the pixels are copied again whenever they change.
  */
 
 struct RaveColorTable {
@@ -237,6 +250,8 @@ struct RaveTexture {
 	int levels;
 	int w[16], h[16], row[16];
 	std::vector<uint8> raw[16];		// level data exactly as the guest gave it
+	uint32 pixmap[16];			// guest address of each level, until detached
+	bool detached;
 	uint32 table;				// bound colour table, 0 if none
 	void *back;				// back end texture
 };
@@ -340,11 +355,42 @@ static void texture_build(RaveTexture *t)
 		ptrs[(size_t)i] = rgba[(size_t)i].data();
 	}
 	t->back = RaveTexNew(t->levels, t->w, t->h, ptrs.data());
+	// Diagnostics: write level 0 as a PPM file into the directory named by RAVE_DUMP_DIR
+	static const char *dump_dir = getenv("RAVE_DUMP_DIR");
+	if (dump_dir) {
+		static int serial;
+		char path[512];
+		snprintf(path, sizeof path, "%s/tex%03d_type%u_%dx%d_row%d.ppm", dump_dir, serial++, (unsigned)t->pixel_type, t->w[0], t->h[0], t->row[0]);
+		FILE *f = fopen(path, "wb");
+		if (f) {
+			fprintf(f, "P6\n%d %d\n255\n", t->w[0], t->h[0]);
+			for (size_t i = 0; i < rgba[0].size(); i += 4)
+				fwrite(&rgba[0][i], 1, 3, f);
+			fclose(f);
+		}
+	}
 }
 
 static RaveTexture *texture_from_guest(uint32 h)
 {
 	return h >= 1 && h <= g_tex.size() ? g_tex[h - 1] : NULL;
+}
+
+// Copy the guest's pixels again if they changed since the last copy
+static void texture_refresh(RaveTexture *t)
+{
+	if (t->detached)
+		return;
+	bool changed = false;
+	for (int i = 0; i < t->levels; i++) {
+		const uint8 *src = RAVE_HOST(t->pixmap[i]);
+		if (memcmp(t->raw[i].data(), src, t->raw[i].size()) != 0) {
+			memcpy(t->raw[i].data(), src, t->raw[i].size());
+			changed = true;
+		}
+	}
+	if (changed)
+		texture_build(t);
 }
 
 
@@ -365,6 +411,8 @@ struct RaveCtx {
 	float floats[kTagCount];
 	std::vector<RaveVertex> mesh;	// vertices from SubmitVertices*
 	std::vector<float> mesh_mt;	// SubmitMultiTextureParams: invW, uOverW, vOverW per vertex
+	uint32 flags;			// kQAContext_xxx it was created with
+	RaveStats stats;
 };
 
 static std::vector<RaveCtx *> g_ctx;	// drawPrivate = index + 1
@@ -382,6 +430,7 @@ static void ctx_defaults(RaveCtx *c)
 	memset(c->ints, 0, sizeof c->ints);
 	memset(c->floats, 0, sizeof c->floats);
 	c->ints[kTag_ZBufferMask] = 1;		// kQAZBufferMask_Enable
+	c->ints[kTag_ZFunction] = c->zbuf ? 1 : 0;	// RAVE's default: kQAZFunction_LT with a Z buffer, else None
 	c->floats[kTag_DepthBG] = 1.0f;
 	c->floats[kTag_Width] = 1.0f;
 	c->floats[kTag_ZMinScale] = 1.0f;
@@ -478,6 +527,8 @@ static uint32 draw_private_new(const RaveGuestCall *c)
 	x->w = right - left;
 	x->h = bottom - top;
 	x->zbuf = (flags & kQAContext_NoZBuffer) == 0;
+	x->flags = flags;
+	x->stats.reset();
 	x->clip_rgn = clip_rgn;
 	x->gl = (int32)RAVE_R32(rect + 0);
 	x->gt = (int32)RAVE_R32(rect + 8);
@@ -559,11 +610,13 @@ static void read_gouraud(uint32 a, RaveVertex *v)
 	v->r = rf32(a + 16); v->g = rf32(a + 20); v->b = rf32(a + 24); v->a = rf32(a + 28);
 }
 
-// TQAVTexture: the same, then uOverW, vOverW, kd_r, kd_g, kd_b, ks_r, ks_g, ks_b (64 bytes)
+// TQAVTexture: the same, then uOverW, vOverW, kd_r, kd_g, kd_b, ks_r, ks_g, ks_b (64 bytes).
+// RAVE's v runs from the bottom of the image (v = 0) to the top (v = 1), while the back
+// end reads image row 0 at v = 0: use 1 - v, that is invW - vOverW.
 static void read_texture(uint32 a, RaveVertex *v)
 {
 	read_gouraud(a, v);
-	v->uow = rf32(a + 32); v->vow = rf32(a + 36);
+	v->uow = rf32(a + 32); v->vow = v->invW - rf32(a + 36);
 	v->kd[0] = rf32(a + 40); v->kd[1] = rf32(a + 44); v->kd[2] = rf32(a + 48);
 	v->ks[0] = rf32(a + 52); v->ks[1] = rf32(a + 56); v->ks[2] = rf32(a + 60);
 }
@@ -573,6 +626,33 @@ static void emit(RaveCtx *c, const RaveVertex *v, uint32 n, bool textured = fals
 	RaveBatch b = batch_for(c, n, textured);
 	if (!multi)
 		b.tex2 = NULL;		// second-layer coordinates only come with submitted vertex arrays
+	if (rave_detail) {
+		float mn[8], mx[8];
+		for (int k = 0; k < 8; k++) { mn[k] = 1e30f; mx[k] = -1e30f; }
+		for (uint32 i = 0; i < n; i++) {
+			const float f[8] = { v[i].r, v[i].g, v[i].b, v[i].a, v[i].kd[0], v[i].kd[1], v[i].kd[2], v[i].ks[0] };
+			for (int k = 0; k < 8; k++) { if (f[k] < mn[k]) mn[k] = f[k]; if (f[k] > mx[k]) mx[k] = f[k]; }
+		}
+		printf("RAVE detail:   %u verts tex %u texop %u filter %u blend %u | rgb %.2f..%.2f %.2f..%.2f %.2f..%.2f a %.2f..%.2f | kd %.2f..%.2f %.2f..%.2f %.2f..%.2f ks %.2f..%.2f\n",
+		       (unsigned)n, textured ? (unsigned)c->ints[kTag_Texture] : 0, (unsigned)b.texop, (unsigned)b.filter, (unsigned)b.blend,
+		       mn[0], mx[0], mn[1], mx[1], mn[2], mx[2], mn[3], mx[3], mn[4], mx[4], mn[5], mx[5], mn[6], mx[6], mn[7], mx[7]);
+	}
+	if (rave_stats) {
+		RaveStats &s = c->stats;
+		s.verts += n;
+		for (uint32 i = 0; i < n; i++) {
+			if (v[i].z < s.zmin) s.zmin = v[i].z;
+			if (v[i].z > s.zmax) s.zmax = v[i].z;
+			if (v[i].invW < s.wmin) s.wmin = v[i].invW;
+			if (v[i].invW > s.wmax) s.wmax = v[i].invW;
+		}
+		s.zfuncs |= 1u << (b.zfunc & 31);
+		s.blends |= 1u << (b.blend & 31);
+		s.texops |= 1u << (b.texop & 31);
+		s.fogs |= 1u << (b.fogmode & 31);
+		if (b.tex)
+			s.textured += n;
+	}
 	RaveCtxDraw(c->back, &b, v);
 }
 
@@ -719,6 +799,54 @@ static uint32 resolve(RaveCtx *c)
 }
 
 
+static const char *const short_name[kQADrawMethodCount] = {
+	"SetF", "SetI", "SetP", "GetF", "GetI", "GetP", "Point", "Line", "TriG", "TriT", "VG", "VT", "Bitmap",
+	"Start", "End", "Abort", "Flush", "Sync", "SubG", "SubT", "MeshG", "MeshT", "SetNotice", "GetNotice",
+	"SubMT", "AccDB", "AccDBEnd", "AccZ", "AccZEnd", "ClrDB", "ClrZ", "TexFromCtx", "BmpFromCtx", "Busy", "Swap"
+};
+
+static const char *draw_method_name(uint32 tag)
+{
+	return short_name[tag];
+}
+
+// Every two seconds: one line per draw context, then the back end's pixel counts;
+// the frame after that is logged call by call
+static void print_stats(void)
+{
+	static time_t last;
+	const time_t now = time(NULL);
+	if (rave_detail) {
+		rave_detail = false;
+		printf("RAVE detail: end of frame\n");
+	}
+	if (now - last < 2)
+		return;
+	last = now;
+	rave_detail = true;
+	for (size_t i = 0; i < g_ctx.size(); i++) {
+		RaveCtx *c = g_ctx[i];
+		if (!c)
+			continue;
+		RaveStats &s = c->stats;
+		printf("RAVE stats: ctx %u %dx%d flags %x zbuf %d | verts %u (textured %u) z %g..%g invW %g..%g | zfunc %x blend %x texop %x fog %x |",
+		       (unsigned)(i + 1), c->w, c->h, (unsigned)c->flags, (int)c->zbuf, (unsigned)s.verts, (unsigned)s.textured,
+		       s.verts ? s.zmin : 0, s.verts ? s.zmax : 0, s.verts ? s.wmin : 0, s.verts ? s.wmax : 0,
+		       (unsigned)s.zfuncs, (unsigned)s.blends, (unsigned)s.texops, (unsigned)s.fogs);
+		for (int t = 0; t < kQADrawMethodCount; t++)
+			if (s.calls[t])
+				printf(" %s %u", short_name[t], (unsigned)s.calls[t]);
+		printf("\n");
+		s.reset();
+	}
+	uint64 b[5];
+	RaveBackendTakeStats(b);
+	printf("RAVE stats: triangles %llu, pixels tested %llu, outside z 0..1 %llu, failed depth test %llu, written %llu\n",
+	       (unsigned long long)b[0], (unsigned long long)b[1], (unsigned long long)b[2], (unsigned long long)b[3], (unsigned long long)b[4]);
+	fflush(stdout);
+}
+
+
 /*
  *  Draw methods: r3 is the draw context, floats arrive in f1
  */
@@ -730,6 +858,11 @@ static void draw_method(uint32 tag, const RaveGuestCall *call, RaveGuestResult *
 		res->r3 = kQAParamErr;
 		return;
 	}
+	if (rave_stats && tag < kQADrawMethodCount)
+		c->stats.calls[tag]++;
+	if (rave_detail && tag != kQAGetInt && tag != kQAGetFloat && tag != kQAGetPtr)
+		printf("RAVE detail: %s(%08x, %08x, %08x) f1 %g\n", tag <= kQASwapBuffers ? draw_method_name(tag) : "?",
+		       (unsigned)arg(call, 1), (unsigned)arg(call, 2), (unsigned)arg(call, 3), call->f[0]);
 	switch (tag) {
 	case kQASetFloat: {		// (ctx, tag, float)
 		const uint32 t = arg(call, 1);
@@ -863,7 +996,7 @@ static void draw_method(uint32 tag, const RaveGuestCall *call, RaveGuestResult *
 				if (tex && (size_t)idx[k] * 3 + 2 < c->mesh_mt.size()) {
 					v.invW2 = c->mesh_mt[idx[k] * 3 + 0];
 					v.uow2 = c->mesh_mt[idx[k] * 3 + 1];
-					v.vow2 = c->mesh_mt[idx[k] * 3 + 2];
+					v.vow2 = v.invW2 - c->mesh_mt[idx[k] * 3 + 2];	// 1 - v, as in read_texture()
 				}
 				out.push_back(v);
 			}
@@ -873,6 +1006,9 @@ static void draw_method(uint32 tag, const RaveGuestCall *call, RaveGuestResult *
 		break;
 	}
 	case kQARenderStart: {		// (ctx, const TQARect *dirtyRect, const TQADrawContext *initialContext)
+		for (size_t i = 0; i < g_tex.size(); i++)
+			if (g_tex[i] && !g_tex[i]->detached)
+				texture_refresh(g_tex[i]);
 		const float rgba[4] = { c->floats[kTag_ColorBG_a], c->floats[kTag_ColorBG_r],
 					c->floats[kTag_ColorBG_g], c->floats[kTag_ColorBG_b] };
 		RaveCtxClear(c->back, rgba, c->zbuf, c->floats[kTag_DepthBG]);
@@ -880,6 +1016,8 @@ static void draw_method(uint32 tag, const RaveGuestCall *call, RaveGuestResult *
 	}
 	case kQARenderEnd:		// (ctx, const TQARect *modifiedRect)
 		res->r3 = resolve(c);
+		if (rave_stats)
+			print_stats();
 		break;
 	case kQARenderAbort:
 	case kQAFlush:			// drawing is kept until the frame ends
@@ -956,7 +1094,9 @@ static uint32 texture_new(const RaveGuestCall *c)
 			return kQAParamErr;
 		}
 		t->raw[i].assign(RAVE_HOST(px), RAVE_HOST(px) + need);
+		t->pixmap[i] = px;
 	}
+	t->detached = false;
 	g_tex.push_back(t);
 	texture_build(t);
 	RAVE_W32(out, (uint32)g_tex.size());
@@ -1029,6 +1169,17 @@ static uint32 engine_gestalt(uint32 selector, uint32 response)
 
 static uint32 engine_method(uint32 tag, const RaveGuestCall *c)
 {
+	if (rave_stats && tag == kQATextureNew) {
+		const uint32 images = arg(c, 2);
+		const uint32 r = texture_new(c);
+		printf("RAVE stats: textureNew flags %x type %u %ux%u rowBytes %u -> %u (texture %u)\n",
+		       (unsigned)arg(c, 0), (unsigned)arg(c, 1), images ? (unsigned)RAVE_R32(images) : 0,
+		       images ? (unsigned)RAVE_R32(images + 4) : 0, images ? (unsigned)RAVE_R32(images + 8) : 0,
+		       (unsigned)r, r == kQANoErr && arg(c, 3) ? (unsigned)RAVE_R32(arg(c, 3)) : 0);
+		return r;
+	}
+	if (rave_stats && (tag == kQATextureDetach || tag == kQAColorTableNew || tag == kQATextureBindColorTable || tag == kQABitmapNew || tag == kQAAccessTexture))
+		printf("RAVE stats: engine method %u (%08x, %08x, %08x)\n", (unsigned)tag, (unsigned)arg(c, 0), (unsigned)arg(c, 1), (unsigned)arg(c, 2));
 	switch (tag) {
 	case kQAEngineGestalt:
 		return engine_gestalt(arg(c, 0), arg(c, 1));
@@ -1041,8 +1192,14 @@ static uint32 engine_method(uint32 tag, const RaveGuestCall *c)
 		return kQANoErr;
 	case kQATextureNew:
 		return texture_new(c);
-	case kQATextureDetach:
+	case kQATextureDetach: {	// the image memory is the program's again: take the final pixels
+		RaveTexture *t = texture_from_guest(arg(c, 0));
+		if (t) {
+			texture_refresh(t);
+			t->detached = true;
+		}
 		return kQANoErr;
+	}
 	case kQATextureDelete: {
 		const uint32 h = arg(c, 0);
 		RaveTexture *t = texture_from_guest(h);
@@ -1142,6 +1299,7 @@ uint32 RaveInit(void)
 	if (!PrefsFindBool("rave"))
 		return 0;
 	rave_trace = PrefsFindBool("ravetrace");
+	rave_stats = PrefsFindBool("ravestats");
 #if EMULATED_PPC
 	for (int i = 0; i < kQAEngineMethodCount; i++)
 		engine_tvect[i] = make_stub(SLOT_ENGINE_BASE + i);
@@ -1321,7 +1479,7 @@ void RaveSelfTest(void)
 				CallMacOS3(fn3, set_ptr, ctx, kTag_Texture, tex);
 				CallMacOS3(fn3, set_int, ctx, kTag_TextureOp, 0);
 				CallMacOS3(fn3, set_int, ctx, kTag_TextureFilter, 0);	// nearest
-				const float quad[4][4] = { {0, 0, 0, 0}, {64, 0, 1, 0}, {0, 48, 0, 1}, {64, 48, 1, 1} };
+				const float quad[4][4] = { {0, 0, 0, 1}, {64, 0, 1, 1}, {0, 48, 0, 0}, {64, 48, 1, 0} };	// x, y, u, v (v = 0 at the bottom)
 				const uint32 tv = scratch + 512;
 				for (int k = 0; k < 4; k++) {
 					const float f[16] = { quad[k][0], quad[k][1], 0.5f, 1.0f, 1, 1, 1, 1, quad[k][2], quad[k][3], 1, 1, 1, 0, 0, 0 };

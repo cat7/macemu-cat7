@@ -77,4 +77,8 @@ extern void RaveCtxDraw(void *ctx, const RaveBatch *batch, const RaveVertex *ver
 // context pixel, may be NULL) limits which pixels are written. Returns false on failure.
 extern bool RaveCtxResolve(void *ctx, uint8 *dst, int row_bytes, int pixel_type, const uint8 *mask);
 
+// Diagnostics (pref "ravestats"): triangles, pixels tested, rejected outside z 0..1,
+// rejected by the depth test, written. Returns the counts since the last call.
+extern void RaveBackendTakeStats(uint64 out[5]);
+
 #endif

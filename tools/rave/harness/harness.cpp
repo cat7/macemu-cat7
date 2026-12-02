@@ -50,7 +50,7 @@ static uint32 call(int slot, uint32 r3 = 0, uint32 r4 = 0, uint32 r5 = 0, uint32
 	return res.r3;
 }
 
-enum { DrawPrivateNew = 0, EngineGestalt = 3, TextureNew = 4, TextureDelete = 6, GetMethod = 200 };
+enum { DrawPrivateNew = 0, EngineGestalt = 3, TextureNew = 4, TextureDetach = 5, TextureDelete = 6, GetMethod = 200 };
 enum { SetFloat = 100, SetInt = 101, SetPtr = 102, DrawTriGouraud = 108, DrawTriTexture = 109,
        RenderStart = 113, RenderEnd = 114, SubmitVerticesGouraud = 118, DrawTriMeshGouraud = 120 };
 
@@ -141,6 +141,17 @@ int main()
 		check(px32(c, 60, 40) == 0xffff0000, "farther triangle where alone", px32(c, 60, 40), 0xffff0000);
 	}
 
+	// The same without setting kQATag_ZFunction: RAVE's default for a Z-buffered context is LT
+	{
+		Context c = new_context(4);
+		background(c, 1, 0, 0, 0);
+		call(RenderStart, c.ctx);
+		call(DrawTriGouraud, c.ctx, gouraud(0, 0, 0.3f, 0, 1, 0), gouraud(64, 0, 0.3f, 0, 1, 0), gouraud(0, 48, 0.3f, 0, 1, 0));
+		call(DrawTriGouraud, c.ctx, gouraud(0, 0, 0.6f, 1, 0, 0), gouraud(64, 0, 0.6f, 1, 0, 0), gouraud(64, 48, 0.6f, 1, 0, 0));
+		call(RenderEnd, c.ctx);
+		check(px32(c, 10, 2) == 0xff00ff00, "default depth function LT", px32(c, 10, 2), 0xff00ff00);
+	}
+
 	// Interpolate blending: half-transparent white over black gives grey
 	{
 		Context c = new_context(4, 1);		// kQAContext_NoZBuffer
@@ -164,7 +175,7 @@ int main()
 		err = call(TextureNew, 0, 4, img, tex_out);
 		check(err == 0 && rave_h_read32(tex_out) != 0, "textureNew", err, 0);
 		call(SetPtr, c.ctx, 13, rave_h_read32(tex_out));
-		const float quad[4][4] = { {0, 0, 0, 0}, {64, 0, 1, 0}, {0, 48, 0, 1}, {64, 48, 1, 1} };
+		const float quad[4][4] = { {0, 0, 0, 1}, {64, 0, 1, 1}, {0, 48, 0, 0}, {64, 48, 1, 0} };	// x, y, u, v (v = 0 at the bottom)
 		uint32 tv[4];
 		for (int k = 0; k < 4; k++) {
 			tv[k] = alloc(64);
@@ -190,6 +201,24 @@ int main()
 		call(DrawTriTexture, c.ctx, tv[1], tv[3], tv[2]);
 		call(RenderEnd, c.ctx);
 		check(px32(c, 48, 36) == 0xff808080, "texture modulate", px32(c, 48, 36), 0xff808080);
+		// The program fills the image after TextureNew: the next frame must use the new pixels,
+		// and after TextureDetach the image memory is no longer read
+		call(SetInt, c.ctx, 12, 0);
+		for (int i = 0; i < 4; i++)
+			rave_h_write32(texpx + i * 4, 0xff00ffff);	// cyan
+		call(RenderStart, c.ctx);
+		call(DrawTriTexture, c.ctx, tv[0], tv[1], tv[2]);
+		call(DrawTriTexture, c.ctx, tv[1], tv[3], tv[2]);
+		call(RenderEnd, c.ctx);
+		check(px32(c, 16, 12) == 0xff00ffff, "texture pixels written after textureNew", px32(c, 16, 12), 0xff00ffff);
+		call(TextureDetach, rave_h_read32(tex_out));
+		for (int i = 0; i < 4; i++)
+			rave_h_write32(texpx + i * 4, 0xffff00ff);	// magenta, too late
+		call(RenderStart, c.ctx);
+		call(DrawTriTexture, c.ctx, tv[0], tv[1], tv[2]);
+		call(DrawTriTexture, c.ctx, tv[1], tv[3], tv[2]);
+		call(RenderEnd, c.ctx);
+		check(px32(c, 16, 12) == 0xff00ffff, "texture pixels written after textureDetach ignored", px32(c, 16, 12), 0xff00ffff);
 		call(TextureDelete, rave_h_read32(tex_out));
 	}
 
