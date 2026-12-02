@@ -81,4 +81,7 @@ extern bool RaveCtxResolve(void *ctx, uint8 *dst, int row_bytes, int pixel_type,
 // rejected by the depth test, written. Returns the counts since the last call.
 extern void RaveBackendTakeStats(uint64 out[5]);
 
+// Release the back end (after all textures and contexts are gone)
+extern void RaveBackendExit(void);
+
 #endif

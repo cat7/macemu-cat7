@@ -1315,6 +1315,7 @@ uint32 RaveInit(void)
 void RaveExit(void)
 {
 	RaveReset();
+	RaveBackendExit();
 }
 
 void RaveIdle(void)
@@ -1463,6 +1464,27 @@ void RaveSelfTest(void)
 		pass = in == 0xffff0000 && outside == 0xff0000ff;
 		test_print("RAVE self test: triangle %s (inside %08x, expected ffff0000; outside %08x, expected ff0000ff)\n",
 		       pass ? "PASS" : "FAIL", (unsigned)in, (unsigned)outside);
+
+		// Depth with RAVE's default depth function: green at z 0.3, then red at z 0.6 behind it
+		{
+			const float tris[2][3][2] = { { {0, 0}, {64, 0}, {0, 48} }, { {0, 0}, {64, 0}, {64, 48} } };
+			const float zs[2] = { 0.3f, 0.6f }, rgb[2][3] = { {0, 1, 0}, {1, 0, 0} };
+			CallMacOS3(fn3, render_start, ctx, 0, 0);
+			for (int t = 0; t < 2; t++) {
+				for (int k = 0; k < 3; k++) {
+					const float f[8] = { tris[t][k][0], tris[t][k][1], zs[t], 1.0f, rgb[t][0], rgb[t][1], rgb[t][2], 1 };
+					for (int i = 0; i < 8; i++)
+						WriteMacInt32(v + k * 32 + i * 4, f_bits(f[i]));
+				}
+				CallMacOS5(fn5, draw_tri, ctx, v, v + 32, v + 64, 0);
+			}
+			CallMacOS2(fn2, render_end, ctx, 0);
+			const uint32 front = ReadMacInt32(buf + (2 * W + 10) * 4), back = ReadMacInt32(buf + (40 * W + 60) * 4);
+			const bool zpass = front == 0xff00ff00 && back == 0xffff0000;
+			test_print("RAVE self test: depth %s (in front %08x, expected ff00ff00; behind alone %08x, expected ffff0000)\n",
+				   zpass ? "PASS" : "FAIL", (unsigned)front, (unsigned)back);
+			pass = pass && zpass;
+		}
 
 		// A 2x2 texture (red green / blue white) on a quad over the whole context
 		if (tex_new) {

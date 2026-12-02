@@ -28,6 +28,7 @@
 
 #include "sysdeps.h"
 #include "rave_backend.h"
+#include "rave_backends.h"
 
 #include <math.h>
 #include <string.h>
@@ -51,13 +52,13 @@ struct SoftCtx {
 
 static uint64 st_tris, st_tested, st_zrange, st_depth, st_drawn;
 
-void RaveBackendTakeStats(uint64 out[5])
+void RaveSoftTakeStats(uint64 out[5])
 {
 	out[0] = st_tris; out[1] = st_tested; out[2] = st_zrange; out[3] = st_depth; out[4] = st_drawn;
 	st_tris = st_tested = st_zrange = st_depth = st_drawn = 0;
 }
 
-void *RaveTexNew(int levels, const int *w, const int *h, const uint8 *const *rgba)
+void *RaveSoftTexNew(int levels, const int *w, const int *h, const uint8 *const *rgba)
 {
 	if (levels < 1 || levels > 16)
 		return NULL;
@@ -75,12 +76,12 @@ void *RaveTexNew(int levels, const int *w, const int *h, const uint8 *const *rgb
 	return t;
 }
 
-void RaveTexDelete(void *tex)
+void RaveSoftTexDelete(void *tex)
 {
 	delete (SoftTex *)tex;
 }
 
-void *RaveCtxNew(int width, int height, bool depth)
+void *RaveSoftCtxNew(int width, int height, bool depth)
 {
 	if (width < 1 || height < 1 || width > 8192 || height > 8192)
 		return NULL;
@@ -94,12 +95,12 @@ void *RaveCtxNew(int width, int height, bool depth)
 	return c;
 }
 
-void RaveCtxDelete(void *ctx)
+void RaveSoftCtxDelete(void *ctx)
 {
 	delete (SoftCtx *)ctx;
 }
 
-void RaveCtxClear(void *ctx, const float rgba[4], bool clear_depth, float depth)
+void RaveSoftCtxClear(void *ctx, const float rgba[4], bool clear_depth, float depth)
 {
 	SoftCtx *c = (SoftCtx *)ctx;
 	if (!c)
@@ -428,7 +429,7 @@ static void draw_triangle(SoftCtx *c, const RaveBatch *b, const RaveVertex *v0, 
 	}
 }
 
-void RaveCtxDraw(void *ctx, const RaveBatch *batch, const RaveVertex *vertices)
+void RaveSoftCtxDraw(void *ctx, const RaveBatch *batch, const RaveVertex *vertices)
 {
 	SoftCtx *c = (SoftCtx *)ctx;
 	if (!c || !batch || !vertices)
@@ -442,7 +443,7 @@ static inline uint8 to8(float v)
 	return (uint8)(clamp01(v) * 255.0f + 0.5f);
 }
 
-bool RaveCtxResolve(void *ctx, uint8 *dst, int row_bytes, int pixel_type, const uint8 *mask)
+bool RaveSoftCtxResolve(void *ctx, uint8 *dst, int row_bytes, int pixel_type, const uint8 *mask)
 {
 	SoftCtx *c = (SoftCtx *)ctx;
 	if (!c || !dst)

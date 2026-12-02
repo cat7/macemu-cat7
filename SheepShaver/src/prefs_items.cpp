@@ -54,6 +54,7 @@ prefs_desc common_prefs_items[] = {
 	{"usbuim", TYPE_BOOLEAN, false,     "install the experimental USB UIM"},
 	{"usbdevice", TYPE_STRING, true,    "host USB device to pass through, VVVV:PPPP (needs usbuim)"},
 	{"rave", TYPE_BOOLEAN, false,       "offer the host RAVE 3D engine (needs SheepShaver RAVE in Extensions)"},
+	{"ravegpu", TYPE_BOOLEAN, false,    "draw RAVE 3D on the GPU (SDL3), else in software"},
 	{"ravetrace", TYPE_BOOLEAN, false,  "print every RAVE engine call"},
 	{"ravestats", TYPE_BOOLEAN, false,  "print what the RAVE engine draws, every 2 seconds"},
 	{"ravetest", TYPE_BOOLEAN, false,   "draw through the guest's RAVE manager once after startup"},
@@ -103,6 +104,7 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("nosound", false);
 	PrefsAddBool("usbuim", false);
 	PrefsAddBool("rave", true);
+	PrefsAddBool("ravegpu", true);
 	PrefsAddBool("ravetrace", false);
 	PrefsAddBool("ravestats", false);
 	PrefsAddBool("ravetest", false);
