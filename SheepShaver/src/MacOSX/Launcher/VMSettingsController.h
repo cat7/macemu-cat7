@@ -70,6 +70,11 @@
     NSTableView *usbTable;
     NSTextField *usbNote;
     NSMutableArray *usbDevices;		// NSMutableDictionary per row
+    // MIDI (built in code, see addMIDITab): [0] modem port, [1] printer port
+    NSButton *midiUse[2];
+    NSPopUpButton *midiOut[2];
+    NSPopUpButton *midiIn[2];
+    NSString *midiSavedPort[2];		// the port setting to restore when MIDI is turned off
 }
 
 + (id) sharedInstance;
@@ -85,6 +90,8 @@
 - (IBAction) browseForUnixRootClicked: (id) sender;
 - (IBAction) browseForKeyCodesFileClicked: (id) sender;
 - (IBAction) refreshUSBClicked: (id) sender;
+- (IBAction) midiUseClicked: (id) sender;
+- (IBAction) refreshMIDIClicked: (id) sender;
 - (void) cancelEdit: (id) sender;
 - (void) saveChanges: (id) sender;
 - (BOOL) cancelWasClicked;

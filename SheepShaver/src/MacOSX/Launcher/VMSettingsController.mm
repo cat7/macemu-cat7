@@ -28,6 +28,10 @@
 
 #import "DiskType.h"
 
+#ifdef HAVE_FRAMEWORK_COREMIDI
+#include "serial_midi_macosx.h"
+#endif
+
 #include <unistd.h>
 
 #ifdef USE_SDL_VIDEO
@@ -429,6 +433,211 @@ static NSTableColumn *makeColumn(NSString *ident, NSString *title, CGFloat width
   [self loadUSB:[self usbWanted]];
 }
 
+/*
+ *  MIDI tab: a serial port set to "midi" talks to CoreMIDI ("seriala"/"serialb",
+ *  "midiout0/1", "midiin0/1" prefs; see serial_midi_macosx.h)
+ */
+
+#ifdef HAVE_FRAMEWORK_COREMIDI
+
+static NSString *const MIDI_PORT_NAMES[2] = { @"Modem port", @"Printer port" };
+static const char *const MIDI_SERIAL_PREFS[2] = { "seriala", "serialb" };
+static const char *const MIDI_OUT_PREFS[2] = { "midiout0", "midiout1" };
+static const char *const MIDI_IN_PREFS[2] = { "midiin0", "midiin1" };
+
+static NSPopUpButton *makePopUp(NSRect frame)
+{
+  NSPopUpButton *p = [[[NSPopUpButton alloc] initWithFrame:frame pullsDown:NO] autorelease];
+  [p setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
+  return p;
+}
+
+static void addMIDIItem(NSPopUpButton *p, NSString *title, NSString *value)
+{
+  [p addItemWithTitle:title];
+  [[p lastItem] setRepresentedObject:value];
+}
+
+// Fill a menu: the fixed entries, then the CoreMIDI devices; select the prefs value
+static void fillMIDIMenu(NSPopUpButton *p, BOOL output, NSString *current)
+{
+  [p removeAllItems];
+  if (output) {
+    addMIDIItem(p, @"Built-in synthesizer", @"");
+    addMIDIItem(p, @"Virtual port (for other programs)", @"virtual");
+  } else {
+    addMIDIItem(p, @"First MIDI input", @"");
+    addMIDIItem(p, @"None", @"none");
+    addMIDIItem(p, @"Virtual port (for other programs)", @"virtual");
+  }
+  std::vector<std::string> names = output ? MIDIHostDestinationNames() : MIDIHostSourceNames();
+  for (size_t i = 0; i < names.size(); i++) {
+    NSString *name = [NSString stringWithUTF8String:names[i].c_str()];
+    if ([name length] && [p indexOfItemWithRepresentedObject:name] < 0)
+      addMIDIItem(p, name, name);
+  }
+  if (output && [current caseInsensitiveCompare:@"synth"] == NSOrderedSame)
+    current = @"";
+  NSInteger sel = -1;
+  for (NSInteger i = 0; i < [p numberOfItems]; i++)
+    if ([[[p itemAtIndex:i] representedObject] caseInsensitiveCompare:current] == NSOrderedSame)
+      sel = i;
+  if (sel < 0) {
+    // A device that is not connected now, or a number or part of a name typed in the prefs file
+    addMIDIItem(p, [NSString stringWithFormat:@"%@ (not connected)", current], current);
+    sel = [p numberOfItems] - 1;
+  }
+  [p selectItemAtIndex:sel];
+}
+
+- (NSTextField *) midiPortField: (int) i
+{
+  return i == 0 ? modemPort : printerPort;
+}
+
+// Add the MIDI tab to the settings window (once)
+- (void) addMIDITab
+{
+  if (midiUse[0])
+    return;
+  NSView *v = disks;
+  while (v && ![v isKindOfClass:[NSTabView class]])
+    v = [v superview];
+  if (!v)
+    return;
+  NSTabView *tabs = (NSTabView *)v;
+
+  NSView *pane = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 534, 349)] autorelease];
+  [pane setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+
+  NSTextField *help = makeLabel(NSMakeRect(17, 299, 500, 42),
+    @"A serial port used for MIDI connects Mac OS MIDI software (OMS, FreeMIDI, MIDI Manager, games) "
+    @"to macOS instead of a device. Set the MIDI interface in Mac OS to that port; baud rate and clock settings do not matter.");
+  [help setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
+  [pane addSubview:help];
+
+  for (int i = 0; i < 2; i++) {
+    CGFloat top = 285 - i * 120;
+    NSBox *box = [[[NSBox alloc] initWithFrame:NSMakeRect(14, top - 108, 506, 108)] autorelease];
+    [box setTitle:MIDI_PORT_NAMES[i]];
+    [box setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
+    NSView *c = [box contentView];
+
+    midiUse[i] = [[[NSButton alloc] initWithFrame:NSMakeRect(10, 60, 470, 18)] autorelease];
+    [midiUse[i] setButtonType:NSButtonTypeSwitch];
+    [midiUse[i] setTitle:[NSString stringWithFormat:@"Use the %@ for MIDI", [MIDI_PORT_NAMES[i] lowercaseString]]];
+    [midiUse[i] setTag:i];
+    [midiUse[i] setTarget:self];
+    [midiUse[i] setAction:@selector(midiUseClicked:)];
+    [c addSubview:midiUse[i]];
+
+    NSTextField *l = makeLabel(NSMakeRect(10, 34, 60, 17), @"Output:");
+    [c addSubview:l];
+    midiOut[i] = makePopUp(NSMakeRect(70, 30, 400, 26));
+    [c addSubview:midiOut[i]];
+    l = makeLabel(NSMakeRect(10, 6, 60, 17), @"Input:");
+    [c addSubview:l];
+    midiIn[i] = makePopUp(NSMakeRect(70, 2, 400, 26));
+    [c addSubview:midiIn[i]];
+    [pane addSubview:box];
+  }
+
+  NSTextField *note = makeLabel(NSMakeRect(17, 8, 400, 42),
+    @"The virtual ports appear in other programs as \"SheepShaver Modem Port\" and \"SheepShaver Printer Port\". "
+    @"Connect MIDI devices before starting SheepShaver.");
+  [note setAutoresizingMask:NSViewWidthSizable | NSViewMaxYMargin];
+  [pane addSubview:note];
+
+  NSButton *refresh = [[[NSButton alloc] initWithFrame:NSMakeRect(424, 12, 96, 32)] autorelease];
+  [refresh setButtonType:NSButtonTypeMomentaryPushIn];
+  [refresh setBezelStyle:NSBezelStyleRounded];
+  [refresh setTitle:@"Refresh"];
+  [refresh setTarget:self];
+  [refresh setAction:@selector(refreshMIDIClicked:)];
+  [refresh setAutoresizingMask:NSViewMinXMargin | NSViewMaxYMargin];
+  [pane addSubview:refresh];
+
+  NSTabViewItem *item = [[[NSTabViewItem alloc] initWithIdentifier:@"midi"] autorelease];
+  [item setLabel:@"MIDI"];
+  [item setView:pane];
+  [tabs addTabViewItem:item];
+}
+
+// Show the port's state: the menus only count while the port is used for MIDI
+- (void) updateMIDIPort: (int) i
+{
+  BOOL on = [midiUse[i] state] == NSControlStateValueOn;
+  [midiOut[i] setEnabled:on];
+  [midiIn[i] setEnabled:on];
+  [[self midiPortField:i] setEnabled:!on];
+}
+
+- (void) loadMIDI
+{
+  for (int i = 0; i < 2; i++) {
+    NSString *port = getStringFromPrefs(MIDI_SERIAL_PREFS[i]);
+    BOOL on = [port caseInsensitiveCompare:@"midi"] == NSOrderedSame;
+    [midiSavedPort[i] release];
+    midiSavedPort[i] = [(on ? @"" : port) retain];
+    [midiUse[i] setState:on ? NSControlStateValueOn : NSControlStateValueOff];
+    fillMIDIMenu(midiOut[i], YES, getStringFromPrefs(MIDI_OUT_PREFS[i]));
+    fillMIDIMenu(midiIn[i], NO, getStringFromPrefs(MIDI_IN_PREFS[i]));
+    [self updateMIDIPort:i];
+  }
+}
+
+- (IBAction) midiUseClicked: (id) sender
+{
+  int i = (int)[sender tag];
+  NSTextField *field = [self midiPortField:i];
+  if ([midiUse[i] state] == NSControlStateValueOn) {
+    if ([[field stringValue] caseInsensitiveCompare:@"midi"] != NSOrderedSame) {
+      [midiSavedPort[i] release];
+      midiSavedPort[i] = [[field stringValue] retain];
+    }
+    [field setStringValue:@"midi"];
+  } else {
+    [field setStringValue:midiSavedPort[i] ? midiSavedPort[i] : @""];
+  }
+  [self updateMIDIPort:i];
+}
+
+- (IBAction) refreshMIDIClicked: (id) sender
+{
+  for (int i = 0; i < 2; i++) {
+    fillMIDIMenu(midiOut[i], YES, [[midiOut[i] selectedItem] representedObject]);
+    fillMIDIMenu(midiIn[i], NO, [[midiIn[i] selectedItem] representedObject]);
+  }
+}
+
+// The menus to prefs; the default entries remove the item
+- (void) saveMIDI
+{
+  if (!midiUse[0])
+    return;
+  for (int i = 0; i < 2; i++) {
+    const char *prefs[2] = { MIDI_OUT_PREFS[i], MIDI_IN_PREFS[i] };
+    NSPopUpButton *menus[2] = { midiOut[i], midiIn[i] };
+    for (int k = 0; k < 2; k++) {
+      NSString *value = [[menus[k] selectedItem] representedObject];
+      while (PrefsFindString(prefs[k]))
+        PrefsRemoveItem(prefs[k]);
+      if ([value length])
+        PrefsAddString(prefs[k], [value UTF8String]);
+    }
+  }
+}
+
+#else
+
+- (void) addMIDITab {}
+- (void) loadMIDI {}
+- (void) saveMIDI {}
+- (IBAction) midiUseClicked: (id) sender {}
+- (IBAction) refreshMIDIClicked: (id) sender {}
+
+#endif
+
 - (void) setupGUI
 {
   diskArray = [[NSMutableArray alloc] init];
@@ -534,6 +743,9 @@ static NSTableColumn *makeColumn(NSString *ident, NSString *title, CGFloat width
   [modemPort setStringValue: getStringFromPrefs("seriala") ];
   [printerPort setStringValue: getStringFromPrefs("serialb") ];
   [ethernetInterface setStringValue: getStringFromPrefs("ether") ];
+
+  [self addMIDITab];
+  [self loadMIDI];
 
   [self addUSBTab];
   [usbEnable setState: PrefsFindBool("usbuim") ? NSControlStateValueOn : NSControlStateValueOff];
@@ -807,6 +1019,7 @@ static NSString *makeRelativeIfNecessary(NSString *path)
   PrefsReplaceString("seriala", [[modemPort stringValue] UTF8String]);
   PrefsReplaceString("serialb", [[printerPort stringValue] UTF8String]);
   PrefsReplaceString("ether", [[ethernetInterface stringValue] UTF8String]);
+  [self saveMIDI];
 
   if (usbTable) {
     PrefsReplaceBool("usbuim", [usbEnable state] == NSControlStateValueOn);

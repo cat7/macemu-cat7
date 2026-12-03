@@ -41,6 +41,10 @@ prefs_desc platform_prefs_items[] = {
 	{"dsp", TYPE_STRING, false,            "audio output (dsp) device name"},
 	{"mixer", TYPE_STRING, false,          "audio mixer device name"},
 	{"idlewait", TYPE_BOOLEAN, false,      "sleep when idle"},
+	{"midiout0", TYPE_STRING, false,       "MIDI output of serial port 0 set to midi (synth, virtual, device number or name)"},
+	{"midiout1", TYPE_STRING, false,       "MIDI output of serial port 1 set to midi (synth, virtual, device number or name)"},
+	{"midiin0", TYPE_STRING, false,        "MIDI input of serial port 0 set to midi (none, virtual, device number or name)"},
+	{"midiin1", TYPE_STRING, false,        "MIDI input of serial port 1 set to midi (none, virtual, device number or name)"},
 #ifdef USE_SDL_VIDEO
 	{"sdlrender", TYPE_STRING, false,      "SDL_Renderer driver (\"auto\", \"software\" (may be faster), etc.)"},
 #endif

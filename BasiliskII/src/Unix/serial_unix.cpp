@@ -50,6 +50,12 @@ extern "C" {
 #include "sshpty.h"
 }
 
+// A port named "midi" talks to CoreMIDI on macOS (see serial_midi_macosx.h)
+#if defined(HAVE_FRAMEWORK_COREMIDI) && defined(HAVE_FRAMEWORK_AUDIOTOOLBOX)
+#define HAVE_MIDI_PORT 1
+#include "serial_midi_macosx.h"
+#endif
+
 
 #define DEBUG 0
 #include "debug.h"
@@ -85,13 +91,15 @@ static int cfmakeraw(struct termios *termios_p)
 // Driver private variables
 class XSERDPort : public SERDPort {
 public:
-	XSERDPort(const char *dev)
+	XSERDPort(const char *dev, int index)
 	{
 		device_name = dev;
+		port_index = index;
 		protocol = serial;
 		fd = -1;
 		pid = 0;
 		input_thread_active = output_thread_active = false;
+		midi = NULL;
 
 		Set_pthread_attr(&thread_attr, 2);
 	}
@@ -116,6 +124,10 @@ public:
 			sem_destroy(&output_signal);
 			output_thread_active = false;
 		}
+#ifdef HAVE_MIDI_PORT
+		if (midi)
+			MIDIHostPortDelete(midi);
+#endif
 	}
 
 	virtual int16 open(uint16 config);
@@ -133,7 +145,13 @@ private:
 	static void *output_func(void *arg);
 
 	const char *device_name;			// Device name
-	enum {serial, parallel, pty, midi}
+	int port_index;						// 0 = seriala (modem), 1 = serialb (printer)
+#ifdef HAVE_MIDI_PORT
+	MIDIHostPort *midi;					// CoreMIDI side of a "midi" port
+#else
+	void *midi;
+#endif
+	enum {serial, parallel, pty, midi_port}
 		protocol;						// Type of device
 	int fd;								// FD of device
 	pid_t pid;							// PID of child process
@@ -166,8 +184,8 @@ private:
 void SerialInit(void)
 {
 	// Read serial preferences and create structs for both ports
-	the_serd_port[0] = new XSERDPort(PrefsFindString("seriala"));
-	the_serd_port[1] = new XSERDPort(PrefsFindString("serialb"));
+	the_serd_port[0] = new XSERDPort(PrefsFindString("seriala"), 0);
+	the_serd_port[1] = new XSERDPort(PrefsFindString("serialb"), 1);
 }
 
 
@@ -202,9 +220,20 @@ int16 XSERDPort::open(uint16 config)
 		if (!open_pty())
 			goto open_error;
 	}
-	else if (!strcmp(device_name, "midi")) {
-		// MIDI:  not yet implemented
+	else if (!strcasecmp(device_name, "midi")) {
+#ifdef HAVE_MIDI_PORT
+		protocol = midi_port;
+		if (!midi)
+			midi = MIDIHostPortNew(port_index);
+		char out_pref[16], in_pref[16];
+		snprintf(out_pref, sizeof(out_pref), "midiout%d", port_index);
+		snprintf(in_pref, sizeof(in_pref), "midiin%d", port_index);
+		if (!MIDIHostPortOpen(midi, PrefsFindString(out_pref), PrefsFindString(in_pref)))
+			goto open_error;
+#else
+		// MIDI:  not implemented on this platform
 		return openErr;
+#endif
 	}
 	else {
 		// Device special file
@@ -275,6 +304,10 @@ open_error:
 		::close(fd);
 		fd = -1;
 	}
+#ifdef HAVE_MIDI_PORT
+	if (protocol == midi_port && midi)
+		MIDIHostPortClose(midi);
+#endif
 	return openErr;
 }
 
@@ -322,9 +355,17 @@ int16 XSERDPort::control(uint32 pb, uint32 dce, uint16 code)
 			io_killed = true;
 			if (protocol == serial)
 				tcflush(fd, TCIOFLUSH);
+#ifdef HAVE_MIDI_PORT
+			if (protocol == midi_port)
+				MIDIHostPortWake(midi);	// a waiting read sees io_killed
+#endif
 			while (read_pending || write_pending)
 				usleep(10000);
 			io_killed = false;
+#ifdef HAVE_MIDI_PORT
+			if (protocol == midi_port)
+				MIDIHostPortPurge(midi);
+#endif
 			return noErr;
 
 		case kSERDConfiguration:
@@ -434,6 +475,17 @@ int16 XSERDPort::control(uint32 pb, uint32 dce, uint16 code)
 		case kSERDResetChannel:
 			if (protocol == serial)
 				tcflush(fd, TCIOFLUSH);
+#ifdef HAVE_MIDI_PORT
+			if (protocol == midi_port) {
+				MIDIHostPortPurge(midi);
+				MIDIHostPortResetOutput(midi);
+			}
+#endif
+			return noErr;
+
+		case kSERDClockMIDI:
+			// External MIDI clock: the rate does not matter for a MIDI port, and a
+			// device file keeps its rate (as on Windows)
 			return noErr;
 
 		case kSERDAssertRTS: {
@@ -484,7 +536,12 @@ int16 XSERDPort::status(uint32 pb, uint32 dce, uint16 code)
 {
 	switch (code) {
 		case kSERDInputCount: {
-			int num;
+			int num = 0;
+#ifdef HAVE_MIDI_PORT
+			if (protocol == midi_port)
+				num = MIDIHostPortAvailable(midi);
+			else
+#endif
 			ioctl(fd, FIONREAD, &num);
 			WriteMacInt32(pb + csParam, num);
 			return noErr;
@@ -533,6 +590,10 @@ int16 XSERDPort::close()
 	if (input_thread_active) {
 		quitting = true;
 		sem_post(&input_signal);
+#ifdef HAVE_MIDI_PORT
+		if (protocol == midi_port)
+			MIDIHostPortWake(midi);
+#endif
 		pthread_join(input_thread, NULL);
 		input_thread_active = false;
 		sem_destroy(&input_signal);
@@ -549,6 +610,10 @@ int16 XSERDPort::close()
 	if (fd > 0)
 		::close(fd);
 	fd = -1;
+#ifdef HAVE_MIDI_PORT
+	if (protocol == midi_port && midi)
+		MIDIHostPortClose(midi);
+#endif
 
 	// Wait for the subprocess to exit
 	if (pid)
@@ -738,7 +803,23 @@ void *XSERDPort::input_func(void *arg)
 		void *buf = Mac2HostAddr(ReadMacInt32(s->input_pb + ioBuffer));
 		uint32 length = ReadMacInt32(s->input_pb + ioReqCount);
 		D(bug("input_func waiting for %ld bytes of data...\n", length));
-		int32 actual = read(s->fd, buf, length);
+		int32 actual;
+#ifdef HAVE_MIDI_PORT
+		if (s->protocol == midi_port) {
+			// Mac semantics: a Read completes once ioReqCount bytes have arrived
+			actual = 0;
+			while (!s->quitting && !s->io_killed) {
+				if (MIDIHostPortAvailable(s->midi) >= length) {
+					actual = MIDIHostPortRead(s->midi, (uint8 *)buf, length);
+					break;
+				}
+				MIDIHostPortWaitInput(s->midi, 50);
+			}
+			if (s->quitting)
+				break;
+		} else
+#endif
+		actual = read(s->fd, buf, length);
 		D(bug(" %ld bytes received\n", actual));
 
 #if MONITOR
@@ -807,7 +888,14 @@ void *XSERDPort::output_func(void *arg)
 		bug("\n");
 #endif
 
-		int32 actual = write(s->fd, buf, length);
+		int32 actual;
+#ifdef HAVE_MIDI_PORT
+		if (s->protocol == midi_port) {
+			MIDIHostPortWrite(s->midi, (const uint8 *)buf, length);
+			actual = length;
+		} else
+#endif
+		actual = write(s->fd, buf, length);
 		D(bug(" %ld bytes transmitted\n", actual));
 
 		// KillIO called? Then simply return
