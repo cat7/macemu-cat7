@@ -38,6 +38,10 @@ prefs_desc platform_prefs_items[] = {
 	{"ignoresegv", TYPE_BOOLEAN, false,    "ignore illegal memory accesses"},
 #endif
 	{"idlewait", TYPE_BOOLEAN, false,      "sleep when idle"},
+	{"midiout0", TYPE_STRING, false,       "MIDI output of serial port 0 set to midi (synth, virtual, device number or name)"},
+	{"midiout1", TYPE_STRING, false,       "MIDI output of serial port 1 set to midi (synth, virtual, device number or name)"},
+	{"midiin0", TYPE_STRING, false,        "MIDI input of serial port 0 set to midi (none, virtual, device number or name)"},
+	{"midiin1", TYPE_STRING, false,        "MIDI input of serial port 1 set to midi (none, virtual, device number or name)"},
 	{NULL, TYPE_END, false, NULL} // End of list
 };
 

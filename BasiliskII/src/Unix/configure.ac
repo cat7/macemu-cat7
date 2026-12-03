@@ -757,6 +757,8 @@ AC_CHECK_FRAMEWORK(Carbon, [#include <Carbon/Carbon.h>])
 AC_CHECK_FRAMEWORK(IOKit, [#include <IOKit/IOKitLib.h>])
 AC_CHECK_FRAMEWORK(CoreFoundation, [#include <CoreFoundation/CoreFoundation.h>])
 AC_CHECK_FRAMEWORK(Metal, [])
+AC_CHECK_FRAMEWORK(AudioToolbox, [#include <AudioToolbox/AudioToolbox.h>])
+AC_CHECK_FRAMEWORK(CoreMIDI, [#include <CoreMIDI/CoreMIDI.h>])
 
 dnl Select system-dependant source files.
 SERIALSRC=serial_unix.cpp
@@ -827,6 +829,10 @@ darwin*)
   ETHERSRC=ether_unix.cpp
   if [[ "x$ac_cv_framework_IOKit" = "xyes" -a "x$ac_cv_framework_CoreFoundation" = "xyes" ]]; then
     EXTRASYSSRCS="../MacOSX/sys_darwin.cpp"
+  fi
+  dnl A serial port set to "midi" talks to CoreMIDI
+  if [[ "x$ac_cv_framework_CoreMIDI" = "xyes" -a "x$ac_cv_framework_AudioToolbox" = "xyes" ]]; then
+    EXTRASYSSRCS="$EXTRASYSSRCS ../MacOSX/serial_midi_macosx.cpp"
   fi
   if [[ "x$ac_cv_framework_Carbon" = "xyes" ]]; then
     EXTFSSRC=../MacOSX/extfs_macosx.cpp

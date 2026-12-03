@@ -162,11 +162,17 @@
 /* Define if framework AppKit is available. */
 #define HAVE_FRAMEWORK_APPKIT 1
 
+/* Define if framework AudioToolbox is available. */
+#define HAVE_FRAMEWORK_AUDIOTOOLBOX 1
+
 /* Define if framework Carbon is available. */
 #define HAVE_FRAMEWORK_CARBON 1
 
 /* Define if framework CoreFoundation is available. */
 #define HAVE_FRAMEWORK_COREFOUNDATION 1
+
+/* Define if framework CoreMIDI is available. */
+#define HAVE_FRAMEWORK_COREMIDI 1
 
 /* Define if framework IOKit is available. */
 #define HAVE_FRAMEWORK_IOKIT 1
