@@ -50,9 +50,20 @@ static uint32 call(int slot, uint32 r3 = 0, uint32 r4 = 0, uint32 r5 = 0, uint32
 	return res.r3;
 }
 
+// Draw method returning a float (getFloat)
+static float callf(int slot, uint32 r3 = 0, uint32 r4 = 0)
+{
+	RaveGuestCall c;
+	memset(&c, 0, sizeof c);
+	c.r[0] = r3; c.r[1] = r4;
+	RaveGuestResult res;
+	RaveMethod((uint32)slot, &c, &res);
+	return (float)res.f1;
+}
+
 enum { DrawPrivateNew = 0, EngineGestalt = 3, TextureNew = 4, TextureDetach = 5, TextureDelete = 6, GetMethod = 200 };
 enum { SetFloat = 100, SetInt = 101, SetPtr = 102, DrawTriGouraud = 108, DrawTriTexture = 109,
-       RenderStart = 113, RenderEnd = 114, SubmitVerticesGouraud = 118, DrawTriMeshGouraud = 120 };
+       GetFloat = 103, RenderStart = 113, RenderEnd = 114, SubmitVerticesGouraud = 118, DrawTriMeshGouraud = 120 };
 
 static const int W = 64, H = 48;
 
@@ -112,6 +123,31 @@ int main()
 	check(err == 0 && rave_h_read32(out) == rave_h_slot_tvect(4), "getMethod(textureNew)", rave_h_read32(out), rave_h_slot_tvect(4));
 	err = call(EngineGestalt, 2, out);
 	check(err == 0 && rave_h_read32(out) == 0x53686565, "gestalt vendor", rave_h_read32(out), 0x53686565);
+
+	// Antialiasing is not offered (kQAOptional_Antialias, kQAFast_Antialiasing)
+	err = call(EngineGestalt, 0, out);
+	check(err == 0 && (rave_h_read32(out) & (1u << 6)) == 0, "gestalt: no optional antialias", rave_h_read32(out), 0);
+	err = call(EngineGestalt, 1, out);
+	check(err == 0 && (rave_h_read32(out) & (1u << 5)) == 0, "gestalt: no fast antialiasing", rave_h_read32(out), 0);
+
+	// ZMinOffset/ZMinScale are read-only and make a coplanar polygon pass kQAZFunction_LT
+	{
+		Context c = new_context(4);
+		const float off = callf(GetFloat, c.ctx, 6), scale = callf(GetFloat, c.ctx, 7);
+		check(off <= 0.0f && scale > 0.99f && scale <= 1.0f && (off < 0.0f || scale < 1.0f), "ZMin values usable",
+		      (uint32)(scale * 1e6f), 999900);
+		call(SetFloat, c.ctx, 7, 0, 0, 0, 0, 5.0);
+		check(callf(GetFloat, c.ctx, 7) == scale, "ZMinScale read-only", (uint32)(callf(GetFloat, c.ctx, 7) * 1e6f), (uint32)(scale * 1e6f));
+		background(c, 1, 0, 0, 0);
+		const float z = 0.5f, z2 = z * scale + off;
+		call(RenderStart, c.ctx);
+		call(DrawTriGouraud, c.ctx, gouraud(0, 0, z, 0, 1, 0), gouraud(64, 0, z, 0, 1, 0), gouraud(0, 48, z, 0, 1, 0));
+		call(DrawTriGouraud, c.ctx, gouraud(0, 0, z, 1, 0, 0), gouraud(64, 0, z, 1, 0, 0), gouraud(0, 24, z, 1, 0, 0));
+		call(DrawTriGouraud, c.ctx, gouraud(0, 24, z2, 0, 0, 1), gouraud(64, 0, z2, 0, 0, 1), gouraud(0, 48, z2, 0, 0, 1));
+		call(RenderEnd, c.ctx);
+		check(px32(c, 4, 4) == 0xff00ff00, "same z does not pass LT", px32(c, 4, 4), 0xff00ff00);
+		check(px32(c, 4, 40) == 0xff0000ff, "z scaled by ZMin values passes LT", px32(c, 4, 40), 0xff0000ff);
+	}
 
 	// A red triangle on blue, ARGB32
 	{

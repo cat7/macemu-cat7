@@ -30,6 +30,7 @@ extern void RaveSoftCtxClear(void *ctx, const float rgba[4], bool clear_depth, f
 extern void RaveSoftCtxDraw(void *ctx, const RaveBatch *batch, const RaveVertex *vertices);
 extern bool RaveSoftCtxResolve(void *ctx, uint8 *dst, int row_bytes, int pixel_type, const uint8 *mask);
 extern void RaveSoftTakeStats(uint64 out[5]);
+extern void RaveSoftZMin(float *offset, float *scale);
 
 // SDL3 GPU (rave_sdlgpu.cpp): Metal, Direct3D 12 or Vulkan
 extern bool RaveGpuInit(void);		// false: no usable GPU device
@@ -42,5 +43,6 @@ extern void RaveGpuCtxClear(void *ctx, const float rgba[4], bool clear_depth, fl
 extern void RaveGpuCtxDraw(void *ctx, const RaveBatch *batch, const RaveVertex *vertices);
 extern bool RaveGpuCtxResolve(void *ctx, uint8 *dst, int row_bytes, int pixel_type, const uint8 *mask);
 extern void RaveGpuTakeStats(uint64 out[5]);
+extern void RaveGpuZMin(float *offset, float *scale);
 
 #endif

@@ -90,6 +90,11 @@ bool RaveCtxResolve(void *ctx, uint8 *dst, int row_bytes, int pixel_type, const 
 	DISPATCH(RaveGpuCtxResolve(ctx, dst, row_bytes, pixel_type, mask), RaveSoftCtxResolve(ctx, dst, row_bytes, pixel_type, mask));
 }
 
+void RaveBackendZMin(float *offset, float *scale)
+{
+	DISPATCH(RaveGpuZMin(offset, scale), RaveSoftZMin(offset, scale));
+}
+
 void RaveBackendTakeStats(uint64 out[5])
 {
 	DISPATCH(RaveGpuTakeStats(out), RaveSoftTakeStats(out));

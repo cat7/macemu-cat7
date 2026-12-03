@@ -52,6 +52,14 @@ struct SoftCtx {
 
 static uint64 st_tris, st_tested, st_zrange, st_depth, st_drawn;
 
+// Float depth: scaling z by a little less than 1 always makes it compare less
+// (RAVE's documented values for floating-point Z buffers)
+void RaveSoftZMin(float *offset, float *scale)
+{
+	*offset = 0.0f;
+	*scale = 0.9999f;
+}
+
 void RaveSoftTakeStats(uint64 out[5])
 {
 	out[0] = st_tris; out[1] = st_tested; out[2] = st_zrange; out[3] = st_depth; out[4] = st_drawn;

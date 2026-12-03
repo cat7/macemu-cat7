@@ -621,6 +621,23 @@ bool RaveGpuCtxResolve(void *ctx, uint8 *dst, int row_bytes, int pixel_type, con
 	return true;
 }
 
+// Float depth works like the software back end; with integer depth the step of
+// the format matters, so report an offset of two steps (RAVE's documented way for
+// fixed-point Z buffers)
+void RaveGpuZMin(float *offset, float *scale)
+{
+	if (depth_format == SDL_GPU_TEXTUREFORMAT_D24_UNORM) {
+		*offset = -2.0f / 16777215.0f;
+		*scale = 1.0f;
+	} else if (depth_format == SDL_GPU_TEXTUREFORMAT_D16_UNORM) {
+		*offset = -2.0f / 65535.0f;
+		*scale = 1.0f;
+	} else {
+		*offset = 0.0f;
+		*scale = 0.9999f;
+	}
+}
+
 void RaveGpuTakeStats(uint64 out[5])
 {
 	out[0] = st_tris;

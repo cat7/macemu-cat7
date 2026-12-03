@@ -77,6 +77,11 @@ extern void RaveCtxDraw(void *ctx, const RaveBatch *batch, const RaveVertex *ver
 // context pixel, may be NULL) limits which pixels are written. Returns false on failure.
 extern bool RaveCtxResolve(void *ctx, uint8 *dst, int row_bytes, int pixel_type, const uint8 *mask);
 
+// What the read-only tags kQATag_ZMinOffset and kQATag_ZMinScale report for this
+// back end's depth buffer: the offset and scale an application applies to z to make
+// a polygon pass the kQAZFunction_LT test against one already drawn at the same z
+extern void RaveBackendZMin(float *offset, float *scale);
+
 // Diagnostics (pref "ravestats"): triangles, pixels tested, rejected outside z 0..1,
 // rejected by the depth test, written. Returns the counts since the last call.
 extern void RaveBackendTakeStats(uint64 out[5]);

@@ -433,7 +433,7 @@ static void ctx_defaults(RaveCtx *c)
 	c->ints[kTag_ZFunction] = c->zbuf ? 1 : 0;	// RAVE's default: kQAZFunction_LT with a Z buffer, else None
 	c->floats[kTag_DepthBG] = 1.0f;
 	c->floats[kTag_Width] = 1.0f;
-	c->floats[kTag_ZMinScale] = 1.0f;
+	RaveBackendZMin(&c->floats[kTag_ZMinOffset], &c->floats[kTag_ZMinScale]);
 }
 
 static bool pixel_type_ok(uint32 t)
@@ -866,7 +866,7 @@ static void draw_method(uint32 tag, const RaveGuestCall *call, RaveGuestResult *
 	switch (tag) {
 	case kQASetFloat: {		// (ctx, tag, float)
 		const uint32 t = arg(call, 1);
-		if (t < kTagCount)
+		if (t < kTagCount && t != kTag_ZMinOffset && t != kTag_ZMinScale)	// those two are read-only
 			c->floats[t] = (float)call->f[0];
 		break;
 	}
@@ -1110,16 +1110,17 @@ static uint32 engine_gestalt(uint32 selector, uint32 response)
 	uint32 v = 0;
 	switch (selector) {
 	case kQAGestalt_OptionalFeatures:
-		// DeepZ, Texture, TextureHQ, TextureColor, Blend, BlendAlpha, Antialias, CL4, CL8, NoDither, FogDepth
-		v = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) | (1u << 13) |
+		// DeepZ, Texture, TextureHQ, TextureColor, Blend, BlendAlpha, CL4, CL8, NoDither, FogDepth,
+		// MultiTextures. Not Antialias: neither back end antialiases.
+		v = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 13) |
 		    (1u << 14) | (1u << 16) | (1u << 18) | (1u << 19);
 		break;
 	case kQAGestalt_OptionalFeatures2:
 		v = 0;
 		break;
 	case kQAGestalt_FastFeatures:
-		// Line, Gouraud, Texture, Blend, Antialiasing, FogDepth, MultiTextures
-		v = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 4) | (1u << 5) | (1u << 10) | (1u << 11);
+		// Line, Gouraud, Texture, Blend, FogDepth, MultiTextures
+		v = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 4) | (1u << 10) | (1u << 11);
 		break;
 	case kQAGestalt_VendorID:
 		v = kEngineVendor;
@@ -1484,6 +1485,29 @@ void RaveSelfTest(void)
 			test_print("RAVE self test: depth %s (in front %08x, expected ff00ff00; behind alone %08x, expected ffff0000)\n",
 				   zpass ? "PASS" : "FAIL", (unsigned)front, (unsigned)back);
 			pass = pass && zpass;
+		}
+
+		// Coplanar polygons: at the same z, red does not pass LT over green; blue at
+		// z * ZMinScale + ZMinOffset (the values the engine reports) does
+		if (RaveCtx *hc = ctx_from_guest(ctx)) {
+			const float z = 0.5f, z2 = z * hc->floats[kTag_ZMinScale] + hc->floats[kTag_ZMinOffset];
+			const float tris[3][3][2] = { { {0, 0}, {64, 0}, {0, 48} }, { {0, 0}, {64, 0}, {0, 24} }, { {0, 24}, {64, 0}, {0, 48} } };
+			const float zs[3] = { z, z, z2 }, rgb[3][3] = { {0, 1, 0}, {1, 0, 0}, {0, 0, 1} };
+			CallMacOS3(fn3, render_start, ctx, 0, 0);
+			for (int t = 0; t < 3; t++) {
+				for (int k = 0; k < 3; k++) {
+					const float f[8] = { tris[t][k][0], tris[t][k][1], zs[t], 1.0f, rgb[t][0], rgb[t][1], rgb[t][2], 1 };
+					for (int i = 0; i < 8; i++)
+						WriteMacInt32(v + k * 32 + i * 4, f_bits(f[i]));
+				}
+				CallMacOS5(fn5, draw_tri, ctx, v, v + 32, v + 64, 0);
+			}
+			CallMacOS2(fn2, render_end, ctx, 0);
+			const uint32 same = ReadMacInt32(buf + (4 * W + 4) * 4), offs = ReadMacInt32(buf + (40 * W + 4) * 4);
+			const bool cpass = same == 0xff00ff00 && offs == 0xff0000ff;
+			test_print("RAVE self test: coplanar %s (same z %08x, expected ff00ff00; z by ZMin %g/%g %08x, expected ff0000ff)\n",
+				   cpass ? "PASS" : "FAIL", (unsigned)same, hc->floats[kTag_ZMinOffset], hc->floats[kTag_ZMinScale], (unsigned)offs);
+			pass = pass && cpass;
 		}
 
 		// A 2x2 texture (red green / blue white) on a quad over the whole context
