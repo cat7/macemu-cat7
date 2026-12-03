@@ -1148,6 +1148,22 @@ static FILETIME get_file_time(time_t time) {
 	return ft;
 }
 
+// Set the creation and/or modification time of a file or folder; -1 leaves
+// a time unchanged
+int my_set_file_times( const char *path, time_t crtime, time_t modtime )
+{
+	auto tpath = tstr(path);
+	LPCTSTR p = MRP(tpath.get());
+	HANDLE f = CreateFile(p, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+	if (f == INVALID_HANDLE_VALUE)
+		return -1;
+	FILETIME crTime = get_file_time(crtime);
+	FILETIME modTime = get_file_time(modtime);
+	BOOL ok = SetFileTime(f, crtime == -1 ? NULL : &crTime, NULL, modtime == -1 ? NULL : &modTime);
+	CloseHandle(f);
+	return ok ? 0 : -1;
+}
+
 int my_utime( const char *path, struct my_utimbuf * my_times )
 {
 	auto tpath = tstr(path);
