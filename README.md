@@ -1,3 +1,17 @@
+## About this fork
+
+This fork of [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu) adds the following, mostly to SheepShaver. Development happens on the `usb-passthrough` branch.
+
+- **Mac OS 9.1 and 9.2.x**: both boot with the usual Mac OS ROM. The emulator provides the newer kernel services that 9.1's MPLibrary needs. It presents itself as a Power Mac G4 when the System no longer supports the PowerMac 9500 model it normally reports. 8.5 to 9.0.4 run as before.
+- **USB pass-through**: host USB devices appear in Mac OS 9 through Apple's USB stack. This covers enumeration, bulk and interrupt transfers (USB sticks work), and hotplug. It uses libusb, with WinUSB on Windows. The settings window has a USB tab on both Windows and macOS.
+- **Audio input**: a sound input driver (`.AppleSoundInput`) with an SDL3 recording back end and a gain setting. It also works in BasiliskII.
+- **Audio CDs**: physical audio CDs are played digitally on Windows and macOS.
+- **MIDI**: a serial port can be set to MIDI. Windows uses winmm and macOS uses CoreMIDI (built-in synth, virtual ports or any device). Both settings windows can choose the ports, and OMS works. Also in BasiliskII on macOS.
+- **QuickDraw 3D / RAVE**: a host RAVE engine. It renders on the GPU through SDL3 (Metal, Direct3D 12) and falls back to a software rasterizer.
+- **Clipboard**: copying Japanese and other non-Roman text no longer corrupts it on Windows.
+- **ExtFS**: file creation and modification dates stay correct across time zones and daylight saving time. The creation date can now be set.
+- **SDL3**: SheepShaver and BasiliskII build with SDL3 on Windows and macOS. Mouse grabbing, window placement and DPI handling are fixed.
+
 #### BasiliskII
 ```
 macOS     x86_64 JIT / arm64 non-JIT
