@@ -294,6 +294,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			EtherResetCachedAllocation();
 			RaveReset();
 			NK2Reset();
+			ROMResetMachineType();
 			ether_reset();
 			AudioReset();
 #ifdef USE_SDL_AUDIO

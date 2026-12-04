@@ -90,6 +90,39 @@ static const uint8 sound_input_driver[] = {	// .AppleSoundInput driver header
 
 
 /*
+ *  Change the value of a Gestalt selector that was registered as a plain value.
+ *  The table is at [[[ExpandMem + $5c]]], entries of 10 bytes: selector.l,
+ *  value.l, flags.w (bit 0 set = value, not a function). Returns false if the
+ *  selector isn't there as a value.
+ */
+
+static bool set_gestalt_value(uint32 selector, uint32 value)
+{
+	uint32 em = ReadMacInt32(0x2b6);				// ExpandMem
+	if (em == 0)
+		return false;
+	uint32 hdr = ReadMacInt32(em + 0x5c);
+	if (hdr == 0 || ReadMacInt32(hdr) == 0)
+		return false;
+	uint32 table = ReadMacInt32(ReadMacInt32(hdr));
+	uint32 count = ReadMacInt32(hdr + 4);
+	if (table == 0 || count > 1024)
+		count = 1024;
+	for (uint32 i = 0; i < count; i++) {
+		uint32 e = table + i * 10;
+		if (ReadMacInt32(e) == selector) {
+			if ((ReadMacInt16(e + 8) & 1) == 0)
+				return false;
+			WriteMacInt32(e + 4, value);
+			D(bug("Gestalt %08x set to %d\n", selector, value));
+			return true;
+		}
+	}
+	return false;
+}
+
+
+/*
  *  Search resource for byte string, return offset (or 0)
  */
 
@@ -194,6 +227,31 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
 			p16 = (uint16 *)((uintptr)p + base + 6);
 			*p16 = htons(M68K_EMUL_OP_NTRB_17_PATCH2);
 			D(bug(" patch 1 applied\n"));
+		}
+
+	} else if (type == FOURCC('g','u','s','d') && id == 1) {
+		D(bug("gusd 1 found\n"));
+		// Machine types this System supports: version.w, date.l, count-1.w, then
+		// (type.w, patch set.w) pairs. Mac OS 9.2 dropped the PowerMac 9500 that
+		// SheepShaver presents itself as. If the System doesn't list the current
+		// type but lists the Power Mac G4 (510), whose patches suit SheepShaver,
+		// become that.
+		int mach = ROMMachineType();
+		if (mach > 0 && size >= 8) {
+			int n = ntohs(p[3]) + 1;
+			bool have_current = false, have_g4 = false;
+			for (int i = 0; i < n && 8 + 4 * i + 4 <= (int)size; i++) {
+				int m = ntohs(p[4 + 2 * i]);
+				if (m == mach)
+					have_current = true;
+				if (m == 510)
+					have_g4 = true;
+			}
+			if (!have_current && have_g4) {
+				ROMSetMachineType(510);
+				set_gestalt_value(FOURCC('m','a','c','h'), 510);
+				D(bug(" patch 1 applied\n"));
+			}
 		}
 
 	} else if (type == FOURCC('p','t','c','h') && id == 911 && NK2Active()) {

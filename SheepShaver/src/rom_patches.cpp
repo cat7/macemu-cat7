@@ -68,6 +68,7 @@ const uint32 ADDR_MAP_PATCH_SPACE = 0x2fd140;
 // Global variables
 int ROMType;				// ROM type
 static uint32 sony_offset;	// Offset of .Sony driver resource
+static uint32 univ_info_offset;	// Offset of the patched UniversalInfo (NewWorld), or 0
 
 // Prototypes
 static bool patch_nanokernel_boot(void);
@@ -1521,6 +1522,7 @@ static bool patch_68k(void)
 		lp[0x28 >> 2] = htonl(0x00000861);
 		lp[0x58 >> 2] = htonl(0x30200000);
 		lp[0x60 >> 2] = htonl(0x0000003d);
+		univ_info_offset = base - 0x14;
 	} else if (ROMType == ROMTYPE_ZANZIBAR) {
 		base = 0x12b70;
 		lp = (uint32 *)(ROMBaseHost + base - 0x14);
@@ -2364,6 +2366,35 @@ static bool patch_68k(void)
 	}
 	
 	return true;
+}
+
+
+/*
+ *  Machine type: Gestalt 'mach' is the box flag in the UniversalInfo plus 6.
+ *  SheepShaver presents itself as a PowerMac 9500 (box flag 61, type 67).
+ *  Mac OS 9.2 no longer supports that model, so for it the type is changed
+ *  while it boots (see the 'gusd' patch in rsrc_patches.cpp).
+ */
+
+int ROMMachineType(void)
+{
+	if (univ_info_offset == 0)
+		return -1;
+	return ntohl(*(uint32 *)(ROMBaseHost + univ_info_offset + 0x60)) + 6;
+}
+
+bool ROMSetMachineType(int mach)
+{
+	if (univ_info_offset == 0 || mach < 6)
+		return false;
+	*(uint32 *)(ROMBaseHost + univ_info_offset + 0x60) = htonl(mach - 6);
+	D(bug("Machine type set to %d\n", mach));
+	return true;
+}
+
+void ROMResetMachineType(void)
+{
+	ROMSetMachineType(0x3d + 6);
 }
 
 
