@@ -47,6 +47,7 @@
 #include "emul_op.h"
 #include "thunks.h"
 #include "rave.h"
+#include "nanokernel2.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -292,6 +293,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			MacOSUtilReset();
 			EtherResetCachedAllocation();
 			RaveReset();
+			NK2Reset();
 			ether_reset();
 			AudioReset();
 #ifdef USE_SDL_AUDIO

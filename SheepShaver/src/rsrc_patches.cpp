@@ -33,6 +33,7 @@
 #include "audio.h"
 #include "audio_defs.h"
 #include "thunks.h"
+#include "nanokernel2.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -174,6 +175,11 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
 				p[11] = htons(0x4a81);	// tst.l	d1
 				p[12] = htons(0x670e);	// beq.s	<SysError #dsOldSystem>
 				D(bug(" patch 9 applied\n"));
+			} else if (PM(0,0x3d7c) && PM(1,0x4000) && PM(3,0x3d7c) && PM(4,0x0002) && PM(6,0x2d7c) && PM(7,0x6e6c) && PM(8,0x6962)) {
+				// Table of required boot fragments with MPLibrary ('nlib' 2) (9.1 and later):
+				// this System needs NanoKernel 2 services
+				NK2Activate();
+				D(bug(" patch 10 applied\n"));
 			}
 			p++;
 		}
@@ -187,6 +193,17 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
 		if (base) {
 			p16 = (uint16 *)((uintptr)p + base + 6);
 			*p16 = htons(M68K_EMUL_OP_NTRB_17_PATCH2);
+			D(bug(" patch 1 applied\n"));
+		}
+
+	} else if (type == FOURCC('p','t','c','h') && id == 911 && NK2Active()) {
+		D(bug("ptch 911 found\n"));
+		if (size >= 20 && PM(0,0x7013) && PM(1,0xfe04) && PM(2,0x6600) && PM(3,0x004a) && PM(4,0x2008) && PM(5,0x0280) && PM(6,0x0000) && PM(7,0x0008) && PM(8,0x673e)) {
+			// Install the MP software interrupt handler and trap $AA6B even though the
+			// 68k emulator doesn't report the feature (9.1 and later; MPLibrary needs them)
+			p[2] = htons(M68K_NOP);
+			p[3] = htons(M68K_NOP);
+			p[8] = htons(M68K_NOP);
 			D(bug(" patch 1 applied\n"));
 		}
 
