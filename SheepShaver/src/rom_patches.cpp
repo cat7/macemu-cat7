@@ -25,6 +25,7 @@
  */
 
 #include <string.h>
+#include <stdint.h>
 
 #include "sysdeps.h"
 #include "rom_patches.h"
