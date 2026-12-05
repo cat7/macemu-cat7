@@ -12,6 +12,17 @@ This fork of [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu) adds 
 - **ExtFS**: file creation and modification dates stay correct across time zones and daylight saving time. The creation date can now be set.
 - **SDL3**: SheepShaver and BasiliskII build with SDL3 on Windows and macOS. Mouse grabbing, window placement and DPI handling are fixed.
 
+### Linux build test
+
+On 5 December 2026, SheepShaver and BasiliskII were built on Fedora 43 (GCC 15.3, autoconf 2.72, SDL 3.4.20, libusb 1.0.30). Both emulators built on both architectures in two configurations each: this fork's configuration (`--with-sdl3 --with-libusb --with-bincue`) and the plain `./autogen.sh && make` from the instructions below, which uses SDL2 (Fedora's sdl2-compat). The GTK3 settings editor is included.
+
+| Architecture | SheepShaver | BasiliskII |
+|---|---|---|
+| x86_64 | builds, JIT | builds, JIT |
+| arm64 | builds, no JIT | builds, no JIT |
+
+These were build tests only: the emulators weren't run on Linux.
+
 ### Opening SheepShaver on macOS
 
 The macOS build of SheepShaver is a universal app that runs on macOS 10.13 or later on Intel Macs and macOS 11 or later on Apple Silicon. SDL3 and libusb are included in the app. `SheepShaver/src/MacOSX/build_universal_app.sh` builds it.
