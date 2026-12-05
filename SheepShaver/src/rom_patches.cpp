@@ -41,6 +41,7 @@
 #include "serial.h"
 #include "macos_util.h"
 #include "thunks.h"
+#include "vm_alloc.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -2387,7 +2388,17 @@ bool ROMSetMachineType(int mach)
 {
 	if (univ_info_offset == 0 || mach < 6)
 		return false;
-	*(uint32 *)(ROMBaseHost + univ_info_offset + 0x60) = htonl(mach - 6);
+	uint32 *p = (uint32 *)(ROMBaseHost + univ_info_offset + 0x60);
+	if (ntohl(*p) == (uint32)(mach - 6))
+		return true;
+
+	// The ROM area is write-protected once Mac OS runs: lift that for the page
+	// that holds the box flag while it is changed
+	uintptr_t page_size = vm_get_page_size();
+	char *page = (char *)((uintptr_t)p & ~(page_size - 1));
+	vm_protect(page, page_size, VM_PAGE_READ | VM_PAGE_WRITE | VM_PAGE_EXECUTE);
+	*p = htonl(mach - 6);
+	vm_protect(page, page_size, VM_PAGE_READ | VM_PAGE_EXECUTE);
 	D(bug("Machine type set to %d\n", mach));
 	return true;
 }
