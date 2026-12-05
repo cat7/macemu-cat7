@@ -12,6 +12,36 @@ This fork of [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu) adds 
 - **ExtFS**: file creation and modification dates stay correct across time zones and daylight saving time. The creation date can now be set.
 - **SDL3**: SheepShaver and BasiliskII build with SDL3 on Windows and macOS. Mouse grabbing, window placement and DPI handling are fixed.
 
+### Opening SheepShaver on macOS
+
+The macOS build of SheepShaver is a universal app that runs on macOS 10.13 or later on Intel Macs and macOS 11 or later on Apple Silicon. SDL3 and libusb are included in the app. `SheepShaver/src/MacOSX/build_universal_app.sh` builds it.
+
+The app isn't notarized by Apple, so the first time you open it, Gatekeeper blocks it. Use one of these methods.
+
+**Option 1: System Settings (macOS 15 Sequoia and later)**
+1. Double-click the app. When macOS says it can't verify it, click **Done**.
+2. Open **System Settings → Privacy & Security** and scroll down to the message *"SheepShaver" was blocked…*.
+3. Click **Open Anyway**, enter your password, then click **Open**.
+
+After that, the app opens normally.
+
+**Option 2: Right-click (macOS 14 and earlier)**
+Control-click the app, choose **Open**, then click **Open** again in the dialog.
+
+**Option 3: Terminal (any version)**
+Remove the quarantine flag that the browser added when you downloaded the app (change the path if the app is somewhere else):
+```
+xattr -dr com.apple.quarantine /Applications/SheepShaver.app
+```
+
+**If macOS says the app "is damaged and can't be opened"**
+Usually only the quarantine flag needs removing. Run the `xattr` command above. If the message still appears on an Apple Silicon Mac, ad-hoc sign the app:
+```
+codesign --force --deep -s - /Applications/SheepShaver.app
+```
+
+Only do this for apps from a source you trust.
+
 #### BasiliskII
 ```
 macOS     x86_64 JIT / arm64 non-JIT
