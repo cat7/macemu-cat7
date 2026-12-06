@@ -957,25 +957,24 @@ static NSString *makeRelativeIfNecessary(NSString *path)
   // Remove all disks
   while (PrefsFindString("disk"))
     PrefsRemoveItem("disk");
-  // Remove all cdroms (but keep the ones in /dev/)
+  // Remove all cdroms; the ones in /dev/ (not shown in the list) are
+  // written back after the images, so the images come first in boot order
+  NSMutableArray *devCdroms = [NSMutableArray array];
   const char *path;
-  int index = 0;
-  while ((path = PrefsFindString("cdrom", index)) != NULL) {
+  while ((path = PrefsFindString("cdrom")) != NULL) {
     NSString *p = [NSString stringWithUTF8String: path];
-    if (![p hasPrefix:@"/dev/"]) {
-      PrefsRemoveItem("cdrom", index);
-    } else {
-      // only increase the index if the current entry has not been deleted
-      // if it has been deleted, the next entry is on the current entrys index
-      index++;
-    }
+    if ([p hasPrefix:@"/dev/"])
+      [devCdroms addObject:p];
+    PrefsRemoveItem("cdrom");
   }
 
-  // Write all disks
+  // Write all disks and CD images
   for (int i = 0; i < [diskArray count]; i++) {
     DiskType *d = [diskArray objectAtIndex:i];
     PrefsAddString([d isCDROM] ? "cdrom" : "disk", [[d path] UTF8String]);
   }
+  for (NSString *p in devCdroms)
+    PrefsAddString("cdrom", [p UTF8String]);
 
   PrefsReplaceInt32("bootdriver", ([bootFrom indexOfSelectedItem] == 1 ? CDROMRefNum : 0));
   PrefsReplaceString("rom", [[romFile stringValue] UTF8String]);
