@@ -317,19 +317,27 @@ void CDROMInit(void)
 {
 	SysAddCDROMPrefs();
 	
-	// Add drives specified in preferences
-	int index = 0;
-	const char *str;
-	while ((str = PrefsFindString("cdrom", index++)) != NULL) {
-		// Older prefs files can name the same drive many times; one each
-		bool seen = false;
-		for (int i = 0; i < index - 1 && !seen; i++)
-			seen = strcmp(PrefsFindString("cdrom", i), str) == 0;
-		if (seen)
-			continue;
-		void *fh = Sys_open(str, true, true);
-		if (fh)
-			drives.push_back(cdrom_drive_info(fh));
+	// Add drives specified in preferences. Images and fixed devices come
+	// first, polled drives ("/dev/poll/...", usually empty) last: booting
+	// from CD uses the first CD drive, and the settings editor puts a new
+	// image after the polled drive it keeps
+	for (int pass = 0; pass < 2; pass++) {
+		int index = 0;
+		const char *str;
+		while ((str = PrefsFindString("cdrom", index++)) != NULL) {
+			bool polled = strncmp(str, "/dev/poll/", 10) == 0;
+			if (polled != (pass == 1))
+				continue;
+			// Older prefs files can name the same drive many times; one each
+			bool seen = false;
+			for (int i = 0; i < index - 1 && !seen; i++)
+				seen = strcmp(PrefsFindString("cdrom", i), str) == 0;
+			if (seen)
+				continue;
+			void *fh = Sys_open(str, true, true);
+			if (fh)
+				drives.push_back(cdrom_drive_info(fh));
+		}
 	}
 
 	if (drives.empty()) {
