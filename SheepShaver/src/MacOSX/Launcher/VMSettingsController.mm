@@ -787,7 +787,7 @@ static void fillMIDIMenu(NSPopUpButton *p, BOOL output, NSString *current)
   while ([bootFrom numberOfItems] > 2)
     [bootFrom removeItemAtIndex:2];
   for (int i = 0; i < 7; i++)
-    [bootFrom addItemWithTitle:[NSString stringWithFormat:@"SCSI ID %d", i]];
+    [bootFrom addItemWithObjectValue:[NSString stringWithFormat:@"SCSI %d", i]];
   int bootdriver = PrefsFindInt32("bootdriver"), active = 0;
   switch (bootdriver) {
     case 0: active = 0; break;

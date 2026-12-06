@@ -861,6 +861,7 @@ static uint8 execute_cdb(scsi_disk &d, const uint8 *cdb, int cdb_len,
 				return STATUS_CHECK_CONDITION;
 			}
 			bool write = op == 0x0a || op == 0x2a;
+			D(bug(" %s LBA %u count %u (block size %u)\n", write ? "write" : "read", lba, count, d.block_size));
 			if (write && d.read_only) {
 				set_sense(d, SENSE_DATA_PROTECT, 0x27);		// write protected
 				return STATUS_CHECK_CONDITION;
