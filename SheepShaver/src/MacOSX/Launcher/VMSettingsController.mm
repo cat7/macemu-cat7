@@ -123,16 +123,12 @@ void prefs_exit()
   }
   if ([[tableColumn identifier] isEqual:@"isCDROMcol"]) {
     DiskType *d = (DiskType*)[diskArray objectAtIndex:row];
-    [d setIsCDROM:![d isCDROM]];
-    if ([d isCDROM])
-      [d setIsSCSI:NO];
+    [d setIsCDROM:![d isCDROM]];	// with SCSI ticked too: a SCSI CD-ROM drive
     [table reloadData];
   }
   if ([[tableColumn identifier] isEqual:@"isSCSIcol"]) {
     DiskType *d = (DiskType*)[diskArray objectAtIndex:row];
     [d setIsSCSI:![d isSCSI]];
-    if ([d isSCSI])
-      [d setIsCDROM:NO];
     [table reloadData];
   }
 }
@@ -675,6 +671,17 @@ static void fillMIDIMenu(NSPopUpButton *p, BOOL output, NSString *current)
     [diskArray addObject:disk];
   }
 
+  /* CD images in a CD-ROM drive on the emulated SCSI bus */
+  index = 0;
+  while ((dsk = PrefsFindString("scsicdrom", index++)) != NULL) {
+    DiskType *disk = [[[DiskType alloc] init] autorelease];
+    [disk setPath:[NSString stringWithUTF8String: dsk ]];
+    [disk setIsSCSI:YES];
+    [disk setIsCDROM:YES];
+
+    [diskArray addObject:disk];
+  }
+
   /* Fetch all CDROMs */
   index = 0;
   while ((dsk = PrefsFindString("cdrom", index++)) != NULL) {
@@ -697,7 +704,7 @@ static void fillMIDIMenu(NSPopUpButton *p, BOOL output, NSString *current)
     [check setTitle:@""];
     [scsi setDataCell:check];
     [scsi setEditable:YES];
-    [scsi setHeaderToolTip:@"Whole disk with a partition map on the emulated SCSI bus: Drive Setup can initialize it (New World ROM only)"];
+    [scsi setHeaderToolTip:@"On the emulated SCSI bus (New World ROM only): a whole disk with a partition map, which Drive Setup can initialize, or with CD-ROM ticked too, a CD image in a SCSI CD-ROM drive"];
     NSTableColumn *path = [disks tableColumnWithIdentifier:@"pathCol"];
     if (path && [path width] > 200)
       [path setWidth:[path width] - 48];
@@ -998,6 +1005,8 @@ static NSString *makeRelativeIfNecessary(NSString *path)
     PrefsRemoveItem("disk");
   while (PrefsFindString("scsidisk"))
     PrefsRemoveItem("scsidisk");
+  while (PrefsFindString("scsicdrom"))
+    PrefsRemoveItem("scsicdrom");
   // Remove all cdroms; the ones in /dev/ (not shown in the list) are
   // written back after the images, so the images come first in boot order
   NSMutableArray *devCdroms = [NSMutableArray array];
@@ -1012,7 +1021,8 @@ static NSString *makeRelativeIfNecessary(NSString *path)
   // Write all disks and CD images
   for (int i = 0; i < [diskArray count]; i++) {
     DiskType *d = [diskArray objectAtIndex:i];
-    PrefsAddString([d isSCSI] ? "scsidisk" : [d isCDROM] ? "cdrom" : "disk", [[d path] UTF8String]);
+    const char *key = [d isSCSI] ? ([d isCDROM] ? "scsicdrom" : "scsidisk") : ([d isCDROM] ? "cdrom" : "disk");
+    PrefsAddString(key, [[d path] UTF8String]);
   }
   for (NSString *p in devCdroms)
     PrefsAddString("cdrom", [p UTF8String]);
