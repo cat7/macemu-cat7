@@ -40,7 +40,7 @@
 
 
 // Sound input driver
-static const uint8 sound_input_driver[] = {	// .AppleSoundInput driver header
+const uint8 sound_input_driver[] = {	// .AppleSoundInput driver header
 	// Driver header
 	0x4d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 	0x00, 0x24,			// Open() offset
@@ -87,6 +87,7 @@ static const uint8 sound_input_driver[] = {	// .AppleSoundInput driver header
 	M68K_EMUL_OP_SOUNDIN_CLOSE >> 8, M68K_EMUL_OP_SOUNDIN_CLOSE & 0xff,
 	0x4e, 0x75,							//	rts
 };
+const uint32 sound_input_driver_size = sizeof(sound_input_driver);
 
 
 /*
@@ -592,8 +593,11 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size)
 			D(bug(" patch applied\n"));
 		}
 
-	} else if (type == FOURCC('D','R','V','R') && (id == -16501 || id == -16500)) { // patch over native sound input driver and trap out to code in audio.cpp
-		D(bug("DRVR -16501/-16500 found\n"));
+	} else if (type == FOURCC('D','R','V','R') && (id == -16501 || id == -16500 || (size >= sound_input_driver_size && memcmp((uint8 *)p + 0x12, "\020.AppleSoundInput", 17) == 0))) {
+		// Patch over the native sound input driver and trap out to code in audio.cpp.
+		// The System has one .AppleSoundInput per sound chip (8.6: -16495, -16496,
+		// -16499, -16500); which one is used depends on the machine model
+		D(bug("DRVR %d .AppleSoundInput found\n", id));
 		// Install sound input driver
 		memcpy(p, sound_input_driver, sizeof(sound_input_driver));
 		D(bug(" patch 1 applied\n"));

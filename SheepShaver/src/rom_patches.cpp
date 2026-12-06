@@ -43,6 +43,7 @@
 #include "macos_util.h"
 #include "thunks.h"
 #include "vm_alloc.h"
+#include "rsrc_patches.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -2141,6 +2142,18 @@ static bool patch_68k(void)
 	*wp++ = htons(M68K_JSR_A0);
 	*wp++ = htons(M68K_EMUL_OP_CHECKLOAD);
 	*wp = htons(M68K_RTS);
+
+	// Replace the .AppleSoundInput drivers that are in ROM (old world ROMs).
+	// CheckLoad() replaces the System file's, but leaves ROM resources alone,
+	// so without this the real AWACS driver runs and touches absent hardware.
+	static const uint8 sound_input_name[] = "\020.AppleSoundInput";
+	for (uint32 ofs = find_rom_resource(FOURCC('D','R','V','R')); ofs; ofs = find_rom_resource(FOURCC('D','R','V','R'), 4711, true)) {
+		uint32 size = ReadMacInt32(ROMBase + ofs - 8) & 0xffffff;
+		if (size >= sound_input_driver_size && memcmp(ROMBaseHost + ofs + 0x12, sound_input_name, sizeof(sound_input_name) - 1) == 0) {
+			D(bug("sound input driver in ROM at %08x\n", ofs));
+			memcpy(ROMBaseHost + ofs, sound_input_driver, sound_input_driver_size);
+		}
+	}
 
 	// Replace .Sony driver
 	sony_offset = find_rom_resource(FOURCC('D','R','V','R'), 4);
