@@ -12,6 +12,18 @@ This fork of [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu) adds 
 - **ExtFS**: file creation and modification dates stay correct across time zones and daylight saving time. The creation date can now be set.
 - **SDL3**: SheepShaver and BasiliskII build with SDL3 on Windows and macOS. Mouse grabbing, window placement and DPI handling are fixed.
 
+### Downloads
+
+SheepShaver builds of this fork, 6 December 2026 ([release page](https://github.com/cat7/macemu-cat7/releases/tag/sheepshaver-2026-12-06)):
+
+| Platform | Download | Notes |
+|---|---|---|
+| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal app (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-06/SheepShaver-USB-Audio-in-Rave-ExtFS-Midi-91-92-universal_06-12-2026.zip) | Not notarized: see [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
+| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-06/SheepShaver-USB-Audio-in-Rave-ExtFS-Midi-91-92_06-12-2026.zip) | JIT. Includes `winusb-switch.exe` for USB pass-through. |
+| Linux | build from source | See [Linux build test](#linux-build-test). |
+
+Both zips include `SheepShaver-USB-RAVE-Utilities.iso`, a CD image with the SheepShaver RAVE extension and USB Adapter Card Support 1.4.6, which USB pass-through needs. No Mac OS ROM or system software is included.
+
 ### Linux build test
 
 On 5 December 2026, SheepShaver and BasiliskII were built on Fedora 43 (GCC 15.3, autoconf 2.72, SDL 3.4.20, libusb 1.0.30). Both emulators built on both architectures in two configurations each: this fork's configuration (`--with-sdl3 --with-libusb --with-bincue`) and the plain `./autogen.sh && make` from the instructions below, which uses SDL2 (Fedora's sdl2-compat). The GTK3 settings editor is included.
