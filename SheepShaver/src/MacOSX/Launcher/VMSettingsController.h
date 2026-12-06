@@ -22,7 +22,7 @@
 
 @interface VMSettingsController : NSWindowController
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 1060
-    <NSTableViewDataSource>
+    <NSTableViewDataSource, NSTableViewDelegate>
 #endif
 {
     BOOL cancelWasClicked;

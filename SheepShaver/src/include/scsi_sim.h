@@ -21,17 +21,21 @@
 #ifndef SCSI_SIM_H
 #define SCSI_SIM_H
 
-// Open the "scsidisk" images (before PatchROM())
+// Open the "scsidisk"/"scsicdrom" images (before PatchROM())
 extern void ScsiSimInit(void);
 extern void ScsiSimExit(void);
 
 // True if the ROM's SCSI Manager 4.3 is to be started with our SIM
-// (New World ROM and at least one "scsidisk" image)
+// (New World ROM and at least one "scsidisk" or "scsicdrom" image)
 extern bool ScsiSimActive(void);
 
 // EMUL_OP handlers
 extern void ScsiSimRegister(void);				// after InitSCSIMgr: SCSIRegisterBus
 extern int16 ScsiSimInitProc(uint32 info);		// SIMinit(SIMinitInfo *)
 extern uint32 ScsiSimAction(uint32 pb, uint32 statics);	// SIMaction(pb, statics); returns MakeCallback or 0
+extern void ScsiSimBootOrder(void);				// startup search: the boot device's drives to the front
+
+// SCSI ID to start up from ("bootscsi" pref), -1 if none
+extern int ScsiSimBootID(void);
 
 #endif

@@ -450,6 +450,11 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			break;
 		}
 
+		case OP_SCSI_SIM_BOOT:		// after the startup search loaded the SCSI drivers
+			r->a[7] += 8;			// (replaces addq.w #8,a7 after the call)
+			ScsiSimBootOrder();
+			break;
+
 		case OP_SCSI_ATOMIC:		// SCSIAtomic() replacement
 			D(bug("SCSIAtomic\n"));
 			r->d[0] = (uint32)-7887;

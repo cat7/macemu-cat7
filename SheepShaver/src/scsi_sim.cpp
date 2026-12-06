@@ -50,6 +50,11 @@
 #include "thunks.h"
 #include "rom_patches.h"
 #include "scsi_sim.h"
+#include "macos_util.h"
+#include "xpram.h"
+#include "disk.h"
+#include "cdrom.h"
+#include "sony.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -157,13 +162,63 @@ static void set_block_size(scsi_disk &d, uint32 block_size)
 	d.blocks = uint32(d.size / block_size);
 }
 
+// Optional "<id>:" in front of the path selects the SCSI ID (0..6)
+static int parse_scsi_id(const char *&str)
+{
+	if (str[0] >= '0' && str[0] < '0' + MAX_TARGETS && str[1] == ':') {
+		int id = str[0] - '0';
+		str += 2;
+		return id;
+	}
+	return -1;
+}
+
+// Without an explicit ID, the first disk goes to ID 0 and the first CD-ROM
+// to ID 3 (as on real Macs); the others to the next free ID from there
+static int free_scsi_id(bool cdrom, const bool *used)
+{
+	int start = cdrom ? 3 : 0;
+	for (int i = 0; i < MAX_TARGETS; i++) {
+		int id = (start + i) % MAX_TARGETS;
+		if (!used[id])
+			return id;
+	}
+	return -1;
+}
+
 void ScsiSimInit(void)
 {
 	num_targets = 0;
+	for (int i = 0; i < MAX_TARGETS; i++)
+		targets[i].fh = NULL;
+
+	// IDs given in the prefs first, so the automatic ones go around them
+	bool used[MAX_TARGETS] = {false};
+	for (int cdrom = 0; cdrom < 2; cdrom++) {
+		const char *str;
+		for (int index = 0; (str = PrefsFindString(cdrom ? "scsicdrom" : "scsidisk", index)) != NULL; index++) {
+			int id = parse_scsi_id(str);
+			if (id >= 0)
+				used[id] = true;
+		}
+	}
+	bool claimed[MAX_TARGETS] = {false};
+
 	for (int cdrom = 0; cdrom < 2; cdrom++) {
 		const char *pref = cdrom ? "scsicdrom" : "scsidisk";
 		const char *str;
-		for (int index = 0; (str = PrefsFindString(pref, index)) != NULL && num_targets < MAX_TARGETS; index++) {
+		for (int index = 0; (str = PrefsFindString(pref, index)) != NULL; index++) {
+			int id = parse_scsi_id(str);
+			if (id < 0) {
+				id = free_scsi_id(cdrom, used);
+				if (id >= 0)
+					used[id] = true;
+			}
+			if (id < 0 || claimed[id]) {
+				printf("WARNING: No free SCSI ID for %s, ignored\n", str);
+				continue;
+			}
+			claimed[id] = true;
 			bool read_only = cdrom;
 			if (str[0] == '*') {
 				read_only = true;
@@ -174,7 +229,8 @@ void ScsiSimInit(void)
 				printf("WARNING: Cannot open SCSI %s image %s\n", cdrom ? "CD-ROM" : "disk", str);
 				continue;
 			}
-			scsi_disk &d = targets[num_targets++];
+			scsi_disk &d = targets[id];
+			num_targets++;
 			d.fh = fh;
 			d.cdrom = cdrom;
 			d.size = SysGetFileSize(fh);
@@ -189,14 +245,14 @@ void ScsiSimInit(void)
 			d.read_only = read_only || SysIsReadOnly(fh);
 			d.sense_key = SENSE_NO_SENSE;
 			d.asc = d.ascq = 0;
-			D(bug("SCSI %s ID %d: %s, %u blocks of %u bytes%s\n", cdrom ? "CD-ROM" : "disk", num_targets - 1, str, d.blocks, d.block_size, d.read_only ? ", read-only" : ""));
+			D(bug("SCSI %s ID %d: %s, %u blocks of %u bytes%s\n", cdrom ? "CD-ROM" : "disk", id, str, d.blocks, d.block_size, d.read_only ? ", read-only" : ""));
 		}
 	}
 }
 
 void ScsiSimExit(void)
 {
-	for (int i = 0; i < num_targets; i++) {
+	for (int i = 0; i < MAX_TARGETS; i++) {
 		if (targets[i].fh)
 			Sys_close(targets[i].fh);
 		targets[i].fh = NULL;
@@ -207,6 +263,76 @@ void ScsiSimExit(void)
 bool ScsiSimActive(void)
 {
 	return ROMType == ROMTYPE_NEWWORLD && (PrefsFindString("scsidisk", 0) != NULL || PrefsFindString("scsicdrom", 0) != NULL);
+}
+
+
+int ScsiSimBootID(void)
+{
+	int id = PrefsFindInt32("bootscsi");
+	if (id < 0 || id >= MAX_TARGETS)
+		return -1;
+	if (PrefsFindString("scsidisk", 0) == NULL && PrefsFindString("scsicdrom", 0) == NULL)
+		return -1;
+	return id;
+}
+
+
+/*
+ *  Startup search (called after it loaded the drivers of the SCSI devices)
+ *
+ *  The New World ROM's startup search takes the first bootable drive in the
+ *  drive queue (none of our drives match the Open Firmware boot path it looks
+ *  for first). The SCSI drives come after the "disk" and "cdrom" drives, which
+ *  are added earlier, so the drives of the default startup device in PRAM are
+ *  moved to the front: the "bootscsi" device, or one chosen in Startup Disk.
+ */
+
+// Driver loaded by the SCSI Manager for the device with this sdExtDevID on our bus?
+static bool is_scsi_boot_driver(uint32 refnum, void *arg)
+{
+	int16 ref = (int16)refnum;
+	if (ref == DiskRefNum || ref == CDROMRefNum || ref == SonyRefNum || ref >= 0)
+		return false;
+	uint32 unit = ~ref & 0xffff;
+	if (unit < 48 || unit >= ReadMacInt16(0x1d2))	// SCSI drivers go to unit 48 and up (UnitNtryCnt)
+		return false;
+	uint32 handle = ReadMacInt32(ReadMacInt32(0x11c) + unit * 4);	// UTableBase
+	if (handle == 0 || ReadMacInt32(handle) == 0)
+		return false;
+	uint32 dce = ReadMacInt32(handle);
+	return ReadMacInt8(dce + 40) == 0							// dCtlSlot
+		&& ReadMacInt8(dce + 41) == 0							// dCtlSlotId (sRsrc ID of the bus)
+		&& ReadMacInt8(dce + 50) == *(uint8 *)arg;				// dCtlExtDev
+}
+
+void ScsiSimBootOrder(void)
+{
+	if (num_targets == 0)
+		return;
+
+	// Default startup record: sdExtDevID, sdPartition, sdSlotNum, sdSRsrcID.
+	// All zeros (ID 0) is also what "no default" looks like, so that only
+	// counts when asked for with "bootscsi"
+	uint8 ext_dev = XPRAM[0x1378];
+	if (XPRAM[0x137a] != 0 || XPRAM[0x137b] != 0 || (ext_dev == 0 && ScsiSimBootID() < 0))
+		return;
+	int id = ext_dev >> 3;
+	if (id >= MAX_TARGETS || targets[id].fh == NULL)
+		return;
+	D(bug("Startup search: drives of SCSI ID %d to the front\n", id));
+	MoveDrivesToFront(is_scsi_boot_driver, &ext_dev);
+#if DEBUG
+	for (uint32 e = ReadMacInt32(0x308 + 2); e; e = ReadMacInt32(e)) {
+		int16 ref = ReadMacInt16(e + 8);
+		uint32 unit = ~ref & 0xffff, dce = 0;
+		if (ref < 0 && unit < ReadMacInt16(0x1d2)) {
+			uint32 h = ReadMacInt32(ReadMacInt32(0x11c) + unit * 4);
+			dce = h ? ReadMacInt32(h) : 0;
+		}
+		D(bug(" drive %d refnum %d slot %d id %d extdev %02x\n", ReadMacInt16(e + 6), ref,
+			dce ? ReadMacInt8(dce + 40) : -1, dce ? ReadMacInt8(dce + 41) : -1, dce ? ReadMacInt8(dce + 50) : -1));
+	}
+#endif
 }
 
 
@@ -769,7 +895,8 @@ static void exec_io(uint32 pb)
 	WriteMacInt8(pb + ioSCSIstatus, 0);
 	WriteMacInt32(pb + ioDataResidual, data_length);
 
-	if (target >= num_targets || targets[target].fh == NULL || lun != 0) {
+	if (target >= MAX_TARGETS || targets[target].fh == NULL || lun != 0) {
+		D(bug(" ExecIO ID %d LUN %d cmd %02x: no device\n", target, lun, ReadMacInt8(pb + ioCDB)));
 		WriteMacInt16(pb + pbResult, (uint16)scsiSelectTimeout);
 		return;
 	}

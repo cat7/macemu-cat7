@@ -2090,6 +2090,16 @@ static bool patch_68k(void)
 			wp = (uint16 *)(ROMBaseHost + base + 2);
 			*wp = htons(M68K_RTS);		// moveq #0,d0; rts
 		}
+
+		// Startup search, LoadSCSIDrivers: clr.b forcedBoot(a4);
+		// pea forcedBoot(a4); clr.l -(sp); bsr.l ITTBOOT; addq.w #8,sp:
+		// after the drivers are loaded, put the boot device's drives first
+		static const uint8 load_scsi_dat[] = {0x42, 0x2c, 0xff, 0xb5, 0x48, 0x6c, 0xff, 0xb5, 0x42, 0xa7, 0x61, 0xff};
+		if ((base = find_rom_data(0x2000, 0x4000, load_scsi_dat, sizeof(load_scsi_dat))) == 0) return false;
+		D(bug("load_scsi_drivers %08lx\n", base));
+		if (ReadMacInt16(ROMBase + base + 16) != 0x504f) return false;
+		wp = (uint16 *)(ROMBaseHost + base + 16);
+		*wp = htons(M68K_EMUL_OP_SCSI_SIM_BOOT);	// (does the addq.w #8,sp)
 	} else {
 	wp = (uint16 *)(ROMBaseHost + base);
 	*wp++ = htons(0x21fc);			// move.l	#xxx,0x624	(SCSIAtomic)
