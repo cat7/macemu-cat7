@@ -103,6 +103,8 @@ static uint32 fe13_thunk = 0;		// PowerPC code for the FE13 slot (SheepMem), 0 i
 static uint32 next_id = FIRST_ID;
 static std::map<uint32, Object> objects;
 static bool warned[256];
+static uint32 saved_info[2];		// v1 NanoKernelInfo pointer, version and length
+static uint32 saved_fe13;			// and the FE13 slot, put back by NK2Reset
 
 
 // FE13 is the 68k "return to PowerPC" opcode of the 9.1+ MixedMode. Its switch
@@ -142,6 +144,15 @@ void NK2Init(void)
 
 void NK2Reset(void)
 {
+	// A restart may boot a System older than 9.1: give it back the v1 kernel
+	// it saw at cold boot, or its libraries take the v2 paths and make kernel
+	// calls that are no longer answered
+	if (active) {
+		WriteMacInt32(NK_INFO_NANOKERNEL, saved_info[0]);
+		WriteMacInt32(NK_INFO_NANOKERNEL + 4, saved_info[1]);
+		if (fe13_thunk)
+			WriteMacInt32(EDP_FE13_SLOT, saved_fe13);
+	}
 	active = false;
 	objects.clear();
 	next_id = FIRST_ID;
@@ -156,6 +167,10 @@ bool NK2Active(void)
 void NK2Activate(void)
 {
 	NK2Reset();
+
+	saved_info[0] = ReadMacInt32(NK_INFO_NANOKERNEL);
+	saved_info[1] = ReadMacInt32(NK_INFO_NANOKERNEL + 4);
+	saved_fe13 = ReadMacInt32(EDP_FE13_SLOT);
 
 	// v2 NanoKernelInfo: the v1 counters plus the new fields
 	uint32 old = ReadMacInt32(NK_INFO_NANOKERNEL);
