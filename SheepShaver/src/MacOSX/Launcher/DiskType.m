@@ -19,6 +19,16 @@
 	return _isCDROM;
 }
 
+-(BOOL)isSCSI
+{
+	return _isSCSI;
+}
+
+-(void)setIsSCSI:(BOOL)scsi
+{
+	_isSCSI=scsi;
+}
+
 -(void)setPath:(NSString*)thePath
 {
 	_path = [thePath copy];

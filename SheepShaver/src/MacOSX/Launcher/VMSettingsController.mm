@@ -100,6 +100,9 @@ void prefs_exit()
   if ([[col identifier] isEqualTo:@"isCDROMcol"]) {
     return [NSString stringWithFormat:@"%d", [d isCDROM]];
   }
+  if ([[col identifier] isEqualTo:@"isSCSIcol"]) {
+    return [NSString stringWithFormat:@"%d", [d isSCSI]];
+  }
 
   return [d path];
 }
@@ -121,6 +124,16 @@ void prefs_exit()
   if ([[tableColumn identifier] isEqual:@"isCDROMcol"]) {
     DiskType *d = (DiskType*)[diskArray objectAtIndex:row];
     [d setIsCDROM:![d isCDROM]];
+    if ([d isCDROM])
+      [d setIsSCSI:NO];
+    [table reloadData];
+  }
+  if ([[tableColumn identifier] isEqual:@"isSCSIcol"]) {
+    DiskType *d = (DiskType*)[diskArray objectAtIndex:row];
+    [d setIsSCSI:![d isSCSI]];
+    if ([d isSCSI])
+      [d setIsCDROM:NO];
+    [table reloadData];
   }
 }
 
@@ -652,6 +665,16 @@ static void fillMIDIMenu(NSPopUpButton *p, BOOL output, NSString *current)
     [diskArray addObject:disk];
   }
 
+  /* Whole disks with a partition map on the emulated SCSI bus */
+  index = 0;
+  while ((dsk = PrefsFindString("scsidisk", index++)) != NULL) {
+    DiskType *disk = [[[DiskType alloc] init] autorelease];
+    [disk setPath:[NSString stringWithUTF8String: dsk ]];
+    [disk setIsSCSI:YES];
+
+    [diskArray addObject:disk];
+  }
+
   /* Fetch all CDROMs */
   index = 0;
   while ((dsk = PrefsFindString("cdrom", index++)) != NULL) {
@@ -663,6 +686,22 @@ static void fillMIDIMenu(NSPopUpButton *p, BOOL output, NSString *current)
 
         [diskArray addObject:disk];
     }
+  }
+
+  // "SCSI" column (not in the nib): the image is a whole disk on the
+  // emulated SCSI bus, which Drive Setup can initialize (New World ROM)
+  if ([disks tableColumnWithIdentifier:@"isSCSIcol"] == nil) {
+    NSTableColumn *scsi = makeColumn(@"isSCSIcol", @"SCSI", 44);
+    NSButtonCell *check = [[[NSButtonCell alloc] init] autorelease];
+    [check setButtonType:NSButtonTypeSwitch];
+    [check setTitle:@""];
+    [scsi setDataCell:check];
+    [scsi setEditable:YES];
+    [scsi setHeaderToolTip:@"Whole disk with a partition map on the emulated SCSI bus: Drive Setup can initialize it (New World ROM only)"];
+    NSTableColumn *path = [disks tableColumnWithIdentifier:@"pathCol"];
+    if (path && [path width] > 200)
+      [path setWidth:[path width] - 48];
+    [disks addTableColumn:scsi];
   }
 
   [disks setDataSource: self];
@@ -957,6 +996,8 @@ static NSString *makeRelativeIfNecessary(NSString *path)
   // Remove all disks
   while (PrefsFindString("disk"))
     PrefsRemoveItem("disk");
+  while (PrefsFindString("scsidisk"))
+    PrefsRemoveItem("scsidisk");
   // Remove all cdroms; the ones in /dev/ (not shown in the list) are
   // written back after the images, so the images come first in boot order
   NSMutableArray *devCdroms = [NSMutableArray array];
@@ -971,7 +1012,7 @@ static NSString *makeRelativeIfNecessary(NSString *path)
   // Write all disks and CD images
   for (int i = 0; i < [diskArray count]; i++) {
     DiskType *d = [diskArray objectAtIndex:i];
-    PrefsAddString([d isCDROM] ? "cdrom" : "disk", [[d path] UTF8String]);
+    PrefsAddString([d isSCSI] ? "scsidisk" : [d isCDROM] ? "cdrom" : "disk", [[d path] UTF8String]);
   }
   for (NSString *p in devCdroms)
     PrefsAddString("cdrom", [p UTF8String]);

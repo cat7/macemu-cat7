@@ -127,10 +127,10 @@ enum {
 };
 
 const int MAX_TARGETS = 7;			// IDs 0..6, the initiator is 7
-const uint32 BLOCK_SIZE = 512;
 
 struct scsi_disk {
 	void *fh;
+	uint32 block_size;				// 512, or what the image's driver descriptor map says (CDs: 2048)
 	uint32 blocks;
 	bool read_only;
 	uint8 sense_key, asc, ascq;		// pending sense data
@@ -163,11 +163,18 @@ void ScsiSimInit(void)
 		}
 		scsi_disk &d = targets[num_targets++];
 		d.fh = fh;
-		d.blocks = uint32(SysGetFileSize(fh) / BLOCK_SIZE);
+		d.block_size = 512;
+		uint8 ddm[4];
+		if (Sys_read(fh, ddm, 0, 4) == 4 && ddm[0] == 'E' && ddm[1] == 'R') {
+			uint32 bs = (ddm[2] << 8) | ddm[3];
+			if (bs == 1024 || bs == 2048 || bs == 4096)
+				d.block_size = bs;
+		}
+		d.blocks = uint32(SysGetFileSize(fh) / d.block_size);
 		d.read_only = read_only || SysIsReadOnly(fh);
 		d.sense_key = SENSE_NO_SENSE;
 		d.asc = d.ascq = 0;
-		D(bug("SCSI disk ID %d: %s, %u blocks%s\n", num_targets - 1, str, d.blocks, d.read_only ? ", read-only" : ""));
+		D(bug("SCSI disk ID %d: %s, %u blocks of %u bytes%s\n", num_targets - 1, str, d.blocks, d.block_size, d.read_only ? ", read-only" : ""));
 	}
 }
 
@@ -390,7 +397,7 @@ static int mode_page(const scsi_disk &d, uint8 page, uint8 *buf)
 			memset(buf, 0, 24);
 			buf[0] = 0x03; buf[1] = 22;
 			put_be16(buf + 10, sectors);
-			put_be16(buf + 12, BLOCK_SIZE);
+			put_be16(buf + 12, d.block_size);
 			return 24;
 		case 0x04:	// rigid disk geometry
 			memset(buf, 0, 24);
@@ -476,7 +483,7 @@ static uint8 execute_cdb(scsi_disk &d, const uint8 *cdb, int cdb_len,
 		case 0x25: {	// READ CAPACITY(10)
 			uint8 cap[8];
 			put_be32(cap, d.blocks ? d.blocks - 1 : 0);
-			put_be32(cap + 4, BLOCK_SIZE);
+			put_be32(cap + 4, d.block_size);
 			in.assign(cap, cap + 8);
 			return STATUS_GOOD;
 		}
@@ -492,7 +499,7 @@ static uint8 execute_cdb(scsi_disk &d, const uint8 *cdb, int cdb_len,
 				uint8 bd[8] = {0};
 				uint32 b = d.blocks > 0xffffff ? 0xffffff : d.blocks;
 				bd[1] = b >> 16; bd[2] = b >> 8; bd[3] = b;
-				put_be32(bd + 4, BLOCK_SIZE);
+				put_be32(bd + 4, d.block_size);
 				bd[4] = 0;
 				r.insert(r.end(), bd, bd + 8);
 			}
@@ -548,11 +555,11 @@ static uint8 execute_cdb(scsi_disk &d, const uint8 *cdb, int cdb_len,
 				set_sense(d, SENSE_DATA_PROTECT, 0x27);		// write protected
 				return STATUS_CHECK_CONDITION;
 			}
-			uint32 len = count * BLOCK_SIZE;
+			uint32 len = count * d.block_size;
 			uint32 avail = segments_size(segs);
 			if (len > avail)
 				len = avail;
-			transferred = transfer_blocks(segs, d.fh, (loff_t)lba * BLOCK_SIZE, len, write);
+			transferred = transfer_blocks(segs, d.fh, (loff_t)lba * d.block_size, len, write);
 			if (transferred != len) {
 				set_sense(d, write ? 0x03 : 0x03, write ? 0x0c : 0x11);	// medium error
 				return STATUS_CHECK_CONDITION;
