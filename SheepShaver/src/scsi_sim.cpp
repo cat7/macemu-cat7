@@ -1,0 +1,695 @@
+/*
+ *  scsi_sim.cpp - Emulated SCSI bus for the Mac OS SCSI Manager 4.3 (SIM)
+ *
+ *  SheepShaver (C) Christian Bauer and Marc Hellwig
+ *
+ *  This program is free software; you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation; either version 2 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program; if not, write to the Free Software
+ *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
+/*
+ *  SheepShaver's usual disks are volumes behind its own .Disk driver, which
+ *  Mac OS sees as no drive at all (Drive Setup lists nothing). This module
+ *  instead lets the ROM's SCSI Manager 4.3 run and registers a SIM (SCSI
+ *  Interface Module) for one emulated bus, with a SCSI disk per "scsidisk"
+ *  image (IDs 0..6). The images are whole disks with an Apple partition map
+ *  and driver partition: the SCSI Manager loads the driver from the disk,
+ *  which mounts its partitions, and Drive Setup can work with it.
+ *
+ *  SEE ALSO
+ *    Inside Macintosh: Devices, chapter 4 "SCSI Manager 4.3"
+ *    The SCSI Manager 4.3 sources (XPT.c, ACAM.h) for SIMinitInfo/XPT details
+ *
+ *  Requests are completed synchronously inside SIMaction: the result is set,
+ *  then the XPT's MakeCallback is called (the XPT polls scsiResult for
+ *  synchronous calls and calls the client's completion for asynchronous ones).
+ */
+
+#include <string.h>
+#include <vector>
+
+#include "sysdeps.h"
+#include "cpu_emulation.h"
+#include "main.h"
+#include "prefs.h"
+#include "sys.h"
+#include "emul_op.h"
+#include "thunks.h"
+#include "rom_patches.h"
+#include "scsi_sim.h"
+
+#define DEBUG 0
+#include "debug.h"
+
+
+// SCSI Manager 4.3 definitions (SCSI.h, ACAM.h)
+enum {
+	SCSINop = 0x00, SCSIExecIO = 0x01, SCSIBusInquiry = 0x03, SCSIReleaseQ = 0x04,
+	SCSIAbortCommand = 0x10, SCSIResetBus = 0x11, SCSIResetDevice = 0x12, SCSITerminateIO = 0x13
+};
+
+enum {
+	scsiSelectTimeout = -7926,
+	scsiNonZeroStatus = -7932,
+	scsiFunctionNotAvailable = -7871,
+	scsiDataTypeInvalid = -7865,
+	scsiCDBLengthInvalid = -7863
+};
+
+enum {	// scsiFlags
+	scsiDirectionMask = 0xc0000000,
+	scsiDirectionNone = 0xc0000000,
+	scsiDirectionOut = 0x80000000,
+	scsiDirectionIn = 0x40000000,
+	scsiDisableAutosense = 0x20000000,
+	scsiCDBIsPointer = 0x01000000
+};
+
+enum {	// scsiDataType
+	scsiDataBuffer = 0,
+	scsiDataSG = 2
+};
+
+enum {	// scsiResultFlags
+	scsiAutosenseValid = 0x0002
+};
+
+// SCSI_PB header and SCSI_IO offsets
+enum {
+	pbLength = 6, pbFunctionCode = 8, pbResult = 10, pbDevice = 12,
+	pbFlags = 20,
+	ioResultFlags = 36, ioDataPtr = 40, ioDataLength = 44, ioSensePtr = 48,
+	ioSenseLength = 52, ioCDBLength = 53, ioSGListCount = 54, ioSCSIstatus = 60,
+	ioSenseResidual = 61, ioDataResidual = 64, ioCDB = 68, ioDataType = 102,
+	SIZEOF_SCSI_IO = 0xb0
+};
+
+// SCSIBusInquiryPB offsets
+enum {
+	biEngineCount = 36, biMaxTransferType = 38, biDataTypes = 40, biIOpbSize = 44,
+	biMaxIOpbSize = 46, biFeatureFlags = 48, biVersionNumber = 52, biHBAInquiry = 53,
+	biHiBusID = 68, biInitiatorID = 69, biFlagsSupported = 76, biMaxTarget = 84,
+	biMaxLUN = 86, biSIMVendor = 88, biHBAVendor = 104, biControllerFamily = 120,
+	biControllerType = 136, biSIMversion = 156, biHBAversion = 160,
+	SIZEOF_SCSIBusInquiryPB = 172
+};
+
+// SIMinitInfo offsets
+enum {
+	siStaticSize = 4, siSIMinit = 8, siSIMaction = 12, siSIM_ISR = 16,
+	siSIMInterruptPoll = 20, siNewOldCall = 24, siIOPBSize = 28,
+	siOldCallCapable = 30, siMakeCallback = 48, siBusID = 52,
+	SIZEOF_SIMinitInfo = 60
+};
+
+// SCSI status and sense keys
+enum {
+	STATUS_GOOD = 0x00,
+	STATUS_CHECK_CONDITION = 0x02
+};
+
+enum {
+	SENSE_NO_SENSE = 0x00,
+	SENSE_NOT_READY = 0x02,
+	SENSE_ILLEGAL_REQUEST = 0x05,
+	SENSE_DATA_PROTECT = 0x07
+};
+
+const int MAX_TARGETS = 7;			// IDs 0..6, the initiator is 7
+const uint32 BLOCK_SIZE = 512;
+
+struct scsi_disk {
+	void *fh;
+	uint32 blocks;
+	bool read_only;
+	uint8 sense_key, asc, ascq;		// pending sense data
+};
+
+static scsi_disk targets[MAX_TARGETS];
+static int num_targets = 0;
+static uint32 make_callback = 0;	// XPT's MakeCallback (68k-callable)
+static int bus_id = -1;
+
+
+/*
+ *  Initialization: open the images given by "scsidisk" prefs
+ */
+
+void ScsiSimInit(void)
+{
+	num_targets = 0;
+	const char *str;
+	for (int index = 0; (str = PrefsFindString("scsidisk", index)) != NULL && num_targets < MAX_TARGETS; index++) {
+		bool read_only = false;
+		if (str[0] == '*') {
+			read_only = true;
+			str++;
+		}
+		void *fh = Sys_open(str, read_only);
+		if (fh == NULL) {
+			printf("WARNING: Cannot open SCSI disk image %s\n", str);
+			continue;
+		}
+		scsi_disk &d = targets[num_targets++];
+		d.fh = fh;
+		d.blocks = uint32(SysGetFileSize(fh) / BLOCK_SIZE);
+		d.read_only = read_only || SysIsReadOnly(fh);
+		d.sense_key = SENSE_NO_SENSE;
+		d.asc = d.ascq = 0;
+		D(bug("SCSI disk ID %d: %s, %u blocks%s\n", num_targets - 1, str, d.blocks, d.read_only ? ", read-only" : ""));
+	}
+}
+
+void ScsiSimExit(void)
+{
+	for (int i = 0; i < num_targets; i++) {
+		if (targets[i].fh)
+			Sys_close(targets[i].fh);
+		targets[i].fh = NULL;
+	}
+	num_targets = 0;
+}
+
+bool ScsiSimActive(void)
+{
+	return ROMType == ROMTYPE_NEWWORLD && PrefsFindString("scsidisk", 0) != NULL;
+}
+
+
+/*
+ *  Register the SIM with the SCSI Manager (called at the end of InitSCSIMgr)
+ */
+
+void ScsiSimRegister(void)
+{
+	if (num_targets == 0)
+		return;
+
+	// SIMinit(SIMinitInfo *): C calling convention, OSErr in D0
+	static const uint8 sim_init_template[] = {
+		M68K_EMUL_OP_SCSI_SIM_INIT >> 8, M68K_EMUL_OP_SCSI_SIM_INIT & 0xff,
+		0x4e, 0x75						// rts
+	};
+	BUILD_SHEEPSHAVER_PROCEDURE(sim_init);
+
+	// SIMaction(pb, statics): the EMUL_OP returns the pb in D0 and the
+	// XPT's MakeCallback in A0 (0 = no callback)
+	static const uint8 sim_action_template[] = {
+		M68K_EMUL_OP_SCSI_SIM_ACTION >> 8, M68K_EMUL_OP_SCSI_SIM_ACTION & 0xff,
+		0x22, 0x08,						// move.l	a0,d1
+		0x67, 0x06,						// beq.s	1
+		0x2f, 0x00,						// move.l	d0,-(sp)
+		0x4e, 0x90,						// jsr		(a0)		MakeCallback(pb)
+		0x58, 0x8f,						// addq.l	#4,sp
+		0x4e, 0x75						// 1 rts
+	};
+	BUILD_SHEEPSHAVER_PROCEDURE(sim_action);
+
+	// SIM_ISR and SIMInterruptPoll: nothing pending
+	static const uint8 sim_poll_template[] = {
+		0x70, 0x00,						// moveq	#0,d0
+		0x4e, 0x75						// rts
+	};
+	BUILD_SHEEPSHAVER_PROCEDURE(sim_poll);
+
+	static const uint8 sim_rts_template[] = {
+		0x4e, 0x75						// rts
+	};
+	BUILD_SHEEPSHAVER_PROCEDURE(sim_rts);
+
+	M68kRegisters r;
+	r.d[0] = SIZEOF_SIMinitInfo;
+	Execute68kTrap(0xa71e, &r);			// NewPtrSysClear()
+	uint32 info = r.a[0];
+	if (info == 0)
+		return;
+	WriteMacInt32(info + siStaticSize, 4);
+	WriteMacInt32(info + siSIMinit, sim_init);
+	WriteMacInt32(info + siSIMaction, sim_action);
+	WriteMacInt32(info + siSIM_ISR, sim_poll);
+	WriteMacInt32(info + siSIMInterruptPoll, sim_poll);
+	WriteMacInt32(info + siNewOldCall, sim_rts);
+	WriteMacInt16(info + siIOPBSize, SIZEOF_SCSI_IO);
+	WriteMacInt8(info + siOldCallCapable, 0);
+
+	r.d[0] = 2;							// xptSCSIRegisterBus
+	r.a[0] = info;
+	Execute68kTrap(0xa089, &r);			// _SCSIAtomic
+	int16 err = (int16)r.d[0];
+	make_callback = ReadMacInt32(info + siMakeCallback);
+	bus_id = err == 0 ? ReadMacInt16(info + siBusID) : -1;
+	D(bug("SCSIRegisterBus returned %d, bus %d, MakeCallback %08x\n", err, bus_id, make_callback));
+}
+
+int16 ScsiSimInitProc(uint32 info)
+{
+	D(bug("SIMinit(%08x)\n", info));
+	return 0;
+}
+
+
+/*
+ *  Data transfer between the image and the request's buffer or S/G list
+ */
+
+struct segment {
+	uint32 addr, len;
+};
+
+static void get_segments(uint32 pb, std::vector<segment> &segs)
+{
+	segs.clear();
+	uint32 data = ReadMacInt32(pb + ioDataPtr);
+	uint32 length = ReadMacInt32(pb + ioDataLength);
+	if (length == 0 || data == 0)
+		return;
+	if (ReadMacInt8(pb + ioDataType) == scsiDataSG) {
+		uint16 count = ReadMacInt16(pb + ioSGListCount);
+		uint32 total = 0;
+		for (uint16 i = 0; i < count && total < length; i++) {
+			segment s = {ReadMacInt32(data + i * 8), ReadMacInt32(data + i * 8 + 4)};
+			if (s.len > length - total)
+				s.len = length - total;
+			segs.push_back(s);
+			total += s.len;
+		}
+	} else {
+		segment s = {data, length};
+		segs.push_back(s);
+	}
+}
+
+static uint32 segments_size(const std::vector<segment> &segs)
+{
+	uint32 n = 0;
+	for (size_t i = 0; i < segs.size(); i++)
+		n += segs[i].len;
+	return n;
+}
+
+// Copy host data to the request (data in); returns bytes copied
+static uint32 copy_to_mac(const std::vector<segment> &segs, const uint8 *src, uint32 len)
+{
+	uint32 done = 0;
+	for (size_t i = 0; i < segs.size() && done < len; i++) {
+		uint32 n = segs[i].len < len - done ? segs[i].len : len - done;
+		Host2Mac_memcpy(segs[i].addr, src + done, n);
+		done += n;
+	}
+	return done;
+}
+
+// Read or write image blocks directly from/to the request's memory
+static uint32 transfer_blocks(const std::vector<segment> &segs, void *fh, loff_t offset, uint32 len, bool write)
+{
+	uint32 done = 0;
+	for (size_t i = 0; i < segs.size() && done < len; i++) {
+		uint32 n = segs[i].len < len - done ? segs[i].len : len - done;
+		uint8 *host = Mac2HostAddr(segs[i].addr);
+		size_t actual = write ? Sys_write(fh, host, offset + done, n) : Sys_read(fh, host, offset + done, n);
+		done += actual;
+		if (actual != n)
+			break;
+	}
+	return done;
+}
+
+
+/*
+ *  SCSI disk target
+ */
+
+static void set_sense(scsi_disk &d, uint8 key, uint8 asc, uint8 ascq = 0)
+{
+	d.sense_key = key;
+	d.asc = asc;
+	d.ascq = ascq;
+}
+
+static void make_sense_data(const scsi_disk &d, uint8 *sense)
+{
+	memset(sense, 0, 18);
+	sense[0] = 0x70;				// current error, fixed format
+	sense[2] = d.sense_key;
+	sense[7] = 10;					// additional sense length
+	sense[12] = d.asc;
+	sense[13] = d.ascq;
+}
+
+static void put_be32(uint8 *p, uint32 v)
+{
+	p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v;
+}
+
+static void put_be16(uint8 *p, uint16 v)
+{
+	p[0] = v >> 8; p[1] = v;
+}
+
+static void copy_padded(uint8 *dst, const char *src, size_t len)
+{
+	memset(dst, ' ', len);
+	memcpy(dst, src, strlen(src) < len ? strlen(src) : len);
+}
+
+// Simple geometry for the mode pages
+static void geometry(uint32 blocks, uint32 &cyls, uint8 &heads, uint16 &sectors)
+{
+	heads = 16;
+	sectors = 63;
+	cyls = blocks / (heads * sectors);
+	if (cyls == 0)
+		cyls = 1;
+}
+
+// Append mode page `page` to buf, returns its length (0 = unknown page)
+static int mode_page(const scsi_disk &d, uint8 page, uint8 *buf)
+{
+	uint32 cyls; uint8 heads; uint16 sectors;
+	geometry(d.blocks, cyls, heads, sectors);
+	switch (page) {
+		case 0x00:	// vendor specific (Apple drives have it; Drive Setup asks)
+			buf[0] = 0x00; buf[1] = 0;
+			return 2;
+		case 0x01:	// read-write error recovery
+			memset(buf, 0, 12);
+			buf[0] = 0x01; buf[1] = 10;
+			return 12;
+		case 0x03:	// format device
+			memset(buf, 0, 24);
+			buf[0] = 0x03; buf[1] = 22;
+			put_be16(buf + 10, sectors);
+			put_be16(buf + 12, BLOCK_SIZE);
+			return 24;
+		case 0x04:	// rigid disk geometry
+			memset(buf, 0, 24);
+			buf[0] = 0x04; buf[1] = 22;
+			buf[2] = cyls >> 16; buf[3] = cyls >> 8; buf[4] = cyls;
+			buf[5] = heads;
+			put_be16(buf + 20, 5400);	// rotation rate
+			return 24;
+		case 0x08:	// caching
+			memset(buf, 0, 12);
+			buf[0] = 0x08; buf[1] = 10;
+			return 12;
+		default:
+			return 0;
+	}
+}
+
+// Execute a CDB; data in is returned in `in`, data out is passed in the segments.
+// Returns the SCSI status.
+static uint8 execute_cdb(scsi_disk &d, const uint8 *cdb, int cdb_len,
+                         const std::vector<segment> &segs, std::vector<uint8> &in, uint32 &transferred)
+{
+	transferred = 0;
+	in.clear();
+	uint8 op = cdb[0];
+
+	// Command group length check
+	int need = op < 0x20 ? 6 : op < 0x60 ? 10 : op < 0xa0 ? 16 : 12;
+	if (cdb_len < need) {
+		set_sense(d, SENSE_ILLEGAL_REQUEST, 0x24);	// invalid field in CDB
+		return STATUS_CHECK_CONDITION;
+	}
+
+	// REQUEST SENSE reports and clears the pending sense; everything else clears it first
+	if (op == 0x03) {
+		uint8 sense[18];
+		make_sense_data(d, sense);
+		uint32 alloc = cdb[4];
+		in.assign(sense, sense + (alloc < 18 ? alloc : 18));
+		set_sense(d, SENSE_NO_SENSE, 0);
+		return STATUS_GOOD;
+	}
+	set_sense(d, SENSE_NO_SENSE, 0);
+
+	switch (op) {
+		case 0x00:	// TEST UNIT READY
+		case 0x04:	// FORMAT UNIT
+		case 0x0b:	// SEEK(6)
+		case 0x15:	// MODE SELECT(6) (parameters accepted, ignored)
+		case 0x16:	// RESERVE
+		case 0x17:	// RELEASE
+		case 0x1b:	// START STOP UNIT
+		case 0x1d:	// SEND DIAGNOSTIC
+		case 0x1e:	// PREVENT ALLOW MEDIUM REMOVAL
+		case 0x2b:	// SEEK(10)
+		case 0x2f:	// VERIFY(10)
+		case 0x35:	// SYNCHRONIZE CACHE(10)
+		case 0x55:	// MODE SELECT(10)
+			return STATUS_GOOD;
+
+		case 0x12: {	// INQUIRY
+			if (cdb[1] & 1) {	// vital product data pages: not supported
+				set_sense(d, SENSE_ILLEGAL_REQUEST, 0x24);
+				return STATUS_CHECK_CONDITION;
+			}
+			uint8 inq[36];
+			memset(inq, 0, sizeof(inq));
+			inq[0] = 0x00;			// direct-access device
+			inq[1] = 0x00;			// not removable
+			inq[2] = 0x02;			// SCSI-2
+			inq[3] = 0x02;			// response data format
+			inq[4] = sizeof(inq) - 5;
+			// An Apple-shipped drive (as QEMU's q800 machine does): Drive
+			// Setup only initializes drives it knows
+			memcpy(inq + 8, " SEAGATE", 8);
+			memcpy(inq + 16, "          ST225N", 16);
+			memcpy(inq + 32, "1.0 ", 4);
+			uint32 alloc = cdb[4];
+			in.assign(inq, inq + (alloc < sizeof(inq) ? alloc : sizeof(inq)));
+			return STATUS_GOOD;
+		}
+
+		case 0x25: {	// READ CAPACITY(10)
+			uint8 cap[8];
+			put_be32(cap, d.blocks ? d.blocks - 1 : 0);
+			put_be32(cap + 4, BLOCK_SIZE);
+			in.assign(cap, cap + 8);
+			return STATUS_GOOD;
+		}
+
+		case 0x1a:		// MODE SENSE(6)
+		case 0x5a: {	// MODE SENSE(10)
+			bool ten = op == 0x5a;
+			bool dbd = cdb[1] & 0x08;
+			uint8 page = cdb[2] & 0x3f;
+			uint32 alloc = ten ? (cdb[7] << 8) | cdb[8] : cdb[4];
+			std::vector<uint8> r(ten ? 8 : 4, 0);
+			if (!dbd) {		// block descriptor
+				uint8 bd[8] = {0};
+				uint32 b = d.blocks > 0xffffff ? 0xffffff : d.blocks;
+				bd[1] = b >> 16; bd[2] = b >> 8; bd[3] = b;
+				put_be32(bd + 4, BLOCK_SIZE);
+				bd[4] = 0;
+				r.insert(r.end(), bd, bd + 8);
+			}
+			uint8 buf[32];
+			D(bug(" MODE SENSE page %02x pc %d\n", page, cdb[2] >> 6));
+			if (page == 0x3f) {
+				static const uint8 pages[] = {0x01, 0x03, 0x04, 0x08, 0x00};
+				for (size_t i = 0; i < sizeof(pages); i++) {
+					int n = mode_page(d, pages[i], buf);
+					r.insert(r.end(), buf, buf + n);
+				}
+			} else {
+				int n = mode_page(d, page, buf);
+				if (n == 0) {
+					set_sense(d, SENSE_ILLEGAL_REQUEST, 0x24);
+					return STATUS_CHECK_CONDITION;
+				}
+				r.insert(r.end(), buf, buf + n);
+			}
+			if (ten) {
+				put_be16(&r[0], r.size() - 2);
+				r[3] = d.read_only ? 0x80 : 0;
+				put_be16(&r[6], dbd ? 0 : 8);
+			} else {
+				r[0] = r.size() - 1;
+				r[2] = d.read_only ? 0x80 : 0;
+				r[3] = dbd ? 0 : 8;
+			}
+			if (r.size() > alloc)
+				r.resize(alloc);
+			in = r;
+			return STATUS_GOOD;
+		}
+
+		case 0x08:		// READ(6)
+		case 0x28:		// READ(10)
+		case 0x0a:		// WRITE(6)
+		case 0x2a: {	// WRITE(10)
+			uint32 lba, count;
+			if (op == 0x08 || op == 0x0a) {
+				lba = ((cdb[1] & 0x1f) << 16) | (cdb[2] << 8) | cdb[3];
+				count = cdb[4] ? cdb[4] : 256;
+			} else {
+				lba = (cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5];
+				count = (cdb[7] << 8) | cdb[8];
+			}
+			if (lba > d.blocks || count > d.blocks - lba) {
+				set_sense(d, SENSE_ILLEGAL_REQUEST, 0x21);	// LBA out of range
+				return STATUS_CHECK_CONDITION;
+			}
+			bool write = op == 0x0a || op == 0x2a;
+			if (write && d.read_only) {
+				set_sense(d, SENSE_DATA_PROTECT, 0x27);		// write protected
+				return STATUS_CHECK_CONDITION;
+			}
+			uint32 len = count * BLOCK_SIZE;
+			uint32 avail = segments_size(segs);
+			if (len > avail)
+				len = avail;
+			transferred = transfer_blocks(segs, d.fh, (loff_t)lba * BLOCK_SIZE, len, write);
+			if (transferred != len) {
+				set_sense(d, write ? 0x03 : 0x03, write ? 0x0c : 0x11);	// medium error
+				return STATUS_CHECK_CONDITION;
+			}
+			return STATUS_GOOD;
+		}
+
+		default:
+			D(bug(" unsupported SCSI command %02x\n", op));
+			set_sense(d, SENSE_ILLEGAL_REQUEST, 0x20);	// invalid command operation code
+			return STATUS_CHECK_CONDITION;
+	}
+}
+
+static void exec_io(uint32 pb)
+{
+	uint8 target = ReadMacInt8(pb + pbDevice + 2);
+	uint8 lun = ReadMacInt8(pb + pbDevice + 3);
+	uint32 flags = ReadMacInt32(pb + pbFlags);
+	uint32 data_length = ReadMacInt32(pb + ioDataLength);
+
+	WriteMacInt16(pb + ioResultFlags, 0);
+	WriteMacInt8(pb + ioSCSIstatus, 0);
+	WriteMacInt32(pb + ioDataResidual, data_length);
+
+	if (target >= num_targets || targets[target].fh == NULL || lun != 0) {
+		WriteMacInt16(pb + pbResult, (uint16)scsiSelectTimeout);
+		return;
+	}
+	scsi_disk &d = targets[target];
+
+	uint8 data_type = ReadMacInt8(pb + ioDataType);
+	if (data_length && data_type != scsiDataBuffer && data_type != scsiDataSG) {
+		WriteMacInt16(pb + pbResult, (uint16)scsiDataTypeInvalid);
+		return;
+	}
+
+	int cdb_len = ReadMacInt8(pb + ioCDBLength);
+	if (cdb_len < 6 || cdb_len > 16) {
+		WriteMacInt16(pb + pbResult, (uint16)scsiCDBLengthInvalid);
+		return;
+	}
+	uint8 cdb[16];
+	uint32 cdb_addr = (flags & scsiCDBIsPointer) ? ReadMacInt32(pb + ioCDB) : pb + ioCDB;
+	Mac2Host_memcpy(cdb, cdb_addr, cdb_len);
+
+	std::vector<segment> segs;
+	get_segments(pb, segs);
+	std::vector<uint8> in;
+	uint32 transferred = 0;
+	uint8 status = execute_cdb(d, cdb, cdb_len, segs, in, transferred);
+	if (!in.empty() && (flags & scsiDirectionMask) == scsiDirectionIn)
+		transferred = copy_to_mac(segs, &in[0], in.size());
+
+	D(bug(" ExecIO ID %d cmd %02x len %u -> status %d, %u bytes\n", target, cdb[0], data_length, status, transferred));
+	WriteMacInt8(pb + ioSCSIstatus, status);
+	WriteMacInt32(pb + ioDataResidual, data_length > transferred ? data_length - transferred : 0);
+
+	if (status == STATUS_GOOD) {
+		WriteMacInt16(pb + pbResult, 0);
+		return;
+	}
+
+	// CHECK CONDITION: autosense
+	uint32 sense_ptr = ReadMacInt32(pb + ioSensePtr);
+	uint8 sense_len = ReadMacInt8(pb + ioSenseLength);
+	if (!(flags & scsiDisableAutosense) && sense_ptr && sense_len) {
+		uint8 sense[18];
+		make_sense_data(d, sense);
+		uint8 n = sense_len < 18 ? sense_len : 18;
+		Host2Mac_memcpy(sense_ptr, sense, n);
+		WriteMacInt8(pb + ioSenseResidual, sense_len - n);
+		WriteMacInt16(pb + ioResultFlags, scsiAutosenseValid);
+		set_sense(d, SENSE_NO_SENSE, 0);
+	}
+	WriteMacInt16(pb + pbResult, (uint16)scsiNonZeroStatus);
+}
+
+static void bus_inquiry(uint32 pb)
+{
+	if (ReadMacInt16(pb + pbLength) < SIZEOF_SCSIBusInquiryPB) {
+		WriteMacInt16(pb + pbResult, (uint16)-7872);	// scsiPBLengthError
+		return;
+	}
+	WriteMacInt16(pb + biEngineCount, 0);
+	WriteMacInt16(pb + biMaxTransferType, 1);
+	WriteMacInt32(pb + biDataTypes, (1 << scsiDataBuffer) | (1 << scsiDataSG));
+	if (ReadMacInt16(pb + biIOpbSize) == 0)
+		WriteMacInt16(pb + biIOpbSize, SIZEOF_SCSI_IO);
+	if (ReadMacInt16(pb + biMaxIOpbSize) == 0)
+		WriteMacInt16(pb + biMaxIOpbSize, SIZEOF_SCSI_IO);
+	WriteMacInt32(pb + biFeatureFlags, 0x80);		// scsiBusInternal
+	WriteMacInt8(pb + biVersionNumber, 1);
+	WriteMacInt8(pb + biHBAInquiry, 0);
+	WriteMacInt8(pb + biInitiatorID, 7);
+	WriteMacInt32(pb + biFlagsSupported, scsiDirectionMask | scsiDisableAutosense | scsiCDBIsPointer);
+	WriteMacInt16(pb + biMaxTarget, MAX_TARGETS);
+	WriteMacInt16(pb + biMaxLUN, 0);
+	uint8 s[16];
+	copy_padded(s, "SheepShaver", 16); Host2Mac_memcpy(pb + biSIMVendor, s, 16);
+	copy_padded(s, "SheepShaver", 16); Host2Mac_memcpy(pb + biHBAVendor, s, 16);
+	copy_padded(s, "Emulated", 16); Host2Mac_memcpy(pb + biControllerFamily, s, 16);
+	copy_padded(s, "Virtual SCSI", 16); Host2Mac_memcpy(pb + biControllerType, s, 16);
+	Host2Mac_memcpy(pb + biSIMversion, (const uint8 *)"1.0 ", 4);
+	Host2Mac_memcpy(pb + biHBAversion, (const uint8 *)"1.0 ", 4);
+	WriteMacInt16(pb + pbResult, 0);
+}
+
+
+/*
+ *  SIMaction: returns the MakeCallback routine to call with the pb, or 0
+ */
+
+uint32 ScsiSimAction(uint32 pb, uint32 statics)
+{
+	uint8 func = ReadMacInt8(pb + pbFunctionCode);
+	D(bug("SIMaction pb %08x func %02x\n", pb, func));
+	switch (func) {
+		case SCSIExecIO:
+			exec_io(pb);
+			return make_callback;
+
+		case SCSIBusInquiry:
+			bus_inquiry(pb);
+			return 0;
+
+		case SCSINop:
+		case SCSIReleaseQ:
+		case SCSIAbortCommand:
+		case SCSIResetBus:
+		case SCSIResetDevice:
+		case SCSITerminateIO:
+			WriteMacInt16(pb + pbResult, 0);
+			return make_callback;
+
+		default:
+			WriteMacInt16(pb + pbResult, (uint16)scsiFunctionNotAvailable);
+			return 0;
+	}
+}

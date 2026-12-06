@@ -34,6 +34,7 @@
 #include "disk.h"
 #include "cdrom.h"
 #include "scsi.h"
+#include "scsi_sim.h"
 #include "video.h"
 #include "audio.h"
 #include "ether.h"
@@ -133,6 +134,7 @@ bool InitAll(const char *vmdir)
 	DiskInit();
 	CDROMInit();
 	SCSIInit();
+	ScsiSimInit();
 
 	// Init external file system
 	ExtFSInit(); 
@@ -326,6 +328,7 @@ void ExitAll(void)
 	ExtFSExit();
 
 	// Exit drivers
+	ScsiSimExit();
 	SCSIExit();
 	CDROMExit();
 	DiskExit();

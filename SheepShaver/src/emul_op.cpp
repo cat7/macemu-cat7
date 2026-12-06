@@ -33,6 +33,7 @@
 #include "disk.h"
 #include "cdrom.h"
 #include "scsi.h"
+#include "scsi_sim.h"
 #include "video.h"
 #include "audio.h"
 #include "ether.h"
@@ -428,6 +429,24 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			}
 			r->a[0] = ret;
 			r->a[7] += stack;
+			break;
+		}
+
+		case OP_SCSI_SIM_REGISTER: {	// end of InitSCSIMgr: register our SIM
+			uint32 d0 = r->d[0];
+			ScsiSimRegister();
+			r->d[0] = d0;
+			break;
+		}
+
+		case OP_SCSI_SIM_INIT:		// SIMinit(SIMinitInfo *)
+			r->d[0] = (uint32)(int32)ScsiSimInitProc(ReadMacInt32(r->a[7] + 4));
+			break;
+
+		case OP_SCSI_SIM_ACTION: {	// SIMaction(pb, statics): D0 = pb, A0 = MakeCallback or 0
+			uint32 pb = ReadMacInt32(r->a[7] + 4);
+			r->a[0] = ScsiSimAction(pb, ReadMacInt32(r->a[7] + 8));
+			r->d[0] = pb;
 			break;
 		}
 
