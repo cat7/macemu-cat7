@@ -10,6 +10,23 @@
 
 
 @implementation DiskType
+-(id)init
+{
+	if ((self = [super init]) != nil)
+		_scsiID = -1;
+	return self;
+}
+
+-(int)scsiID
+{
+	return _scsiID;
+}
+
+-(void)setScsiID:(int)scsiID
+{
+	_scsiID=scsiID;
+}
+
 -(NSString*)path
 {
 	return _path;
@@ -17,6 +34,16 @@
 -(BOOL)isCDROM
 {
 	return _isCDROM;
+}
+
+-(BOOL)isSCSI
+{
+	return _isSCSI;
+}
+
+-(void)setIsSCSI:(BOOL)scsi
+{
+	_isSCSI=scsi;
 }
 
 -(void)setPath:(NSString*)thePath

@@ -83,6 +83,35 @@ void prefs_exit()
   return self;
 }
 
+// SCSI ID for a disk on the SCSI bus: by default the first hard disk
+// gets ID 0 and the first CD-ROM ID 3, the others the next free ID
+- (int) freeScsiIDFor: (DiskType *) disk
+{
+  BOOL used[7] = {NO};
+  for (DiskType *d in diskArray)
+    if (d != disk && [d isSCSI] && [d scsiID] >= 0 && [d scsiID] < 7)
+      used[[d scsiID]] = YES;
+  int start = [disk isCDROM] ? 3 : 0;
+  for (int i = 0; i < 7; i++)
+    if (!used[(start + i) % 7])
+      return (start + i) % 7;
+  return -1;
+}
+
+// "<id>:" in front of a scsidisk/scsicdrom path
+static DiskType *scsiDiskFromPref(const char *str, BOOL cdrom)
+{
+  DiskType *disk = [[[DiskType alloc] init] autorelease];
+  if (str[0] >= '0' && str[0] <= '6' && str[1] == ':') {
+    [disk setScsiID:str[0] - '0'];
+    str += 2;
+  }
+  [disk setPath:[NSString stringWithUTF8String:str]];
+  [disk setIsSCSI:YES];
+  [disk setIsCDROM:cdrom];
+  return disk;
+}
+
 - (NSInteger) numberOfRowsInTableView: (NSTableView *) table
 {
   if (table == usbTable)
@@ -99,6 +128,12 @@ void prefs_exit()
 
   if ([[col identifier] isEqualTo:@"isCDROMcol"]) {
     return [NSString stringWithFormat:@"%d", [d isCDROM]];
+  }
+  if ([[col identifier] isEqualTo:@"isSCSIcol"]) {
+    return [NSString stringWithFormat:@"%d", [d isSCSI]];
+  }
+  if ([[col identifier] isEqualTo:@"scsiIDcol"]) {
+    return [NSNumber numberWithInt:[d isSCSI] ? [d scsiID] : -1];
   }
 
   return [d path];
@@ -120,8 +155,39 @@ void prefs_exit()
   }
   if ([[tableColumn identifier] isEqual:@"isCDROMcol"]) {
     DiskType *d = (DiskType*)[diskArray objectAtIndex:row];
-    [d setIsCDROM:![d isCDROM]];
+    [d setIsCDROM:![d isCDROM]];	// with SCSI ticked too: a SCSI CD-ROM drive
+    if ([d isSCSI])
+      [d setScsiID:[self freeScsiIDFor:d]];
+    [table reloadData];
   }
+  if ([[tableColumn identifier] isEqual:@"isSCSIcol"]) {
+    DiskType *d = (DiskType*)[diskArray objectAtIndex:row];
+    [d setIsSCSI:![d isSCSI]];
+    [d setScsiID:[d isSCSI] ? [self freeScsiIDFor:d] : -1];
+    [table reloadData];
+  }
+  if ([[tableColumn identifier] isEqual:@"scsiIDcol"]) {
+    DiskType *d = (DiskType*)[diskArray objectAtIndex:row];
+    int newID = [object intValue];
+    if (![d isSCSI] || newID < 0 || newID > 6 || newID == [d scsiID])
+      return;
+    // The disk that had this ID swaps with this one
+    for (DiskType *other in diskArray)
+      if (other != d && [other isSCSI] && [other scsiID] == newID)
+        [other setScsiID:[d scsiID]];
+    [d setScsiID:newID];
+    [table reloadData];
+  }
+}
+
+// The SCSI ID menu only for disks on the SCSI bus
+- (void) tableView: (NSTableView *) table willDisplayCell: (id) cell forTableColumn: (NSTableColumn *) col row: (NSInteger) row
+{
+  if (table != disks || ![[col identifier] isEqual:@"scsiIDcol"])
+    return;
+  DiskType *d = (DiskType*)[diskArray objectAtIndex:row];
+  [cell setTransparent:![d isSCSI]];
+  [cell setEnabled:[d isSCSI]];
 }
 
 static NSString *getStringFromPrefs(const char *key)
@@ -652,6 +718,21 @@ static void fillMIDIMenu(NSPopUpButton *p, BOOL output, NSString *current)
     [diskArray addObject:disk];
   }
 
+  /* Whole disks with a partition map on the emulated SCSI bus */
+  index = 0;
+  while ((dsk = PrefsFindString("scsidisk", index++)) != NULL)
+    [diskArray addObject:scsiDiskFromPref(dsk, NO)];
+
+  /* CD images in a CD-ROM drive on the emulated SCSI bus */
+  index = 0;
+  while ((dsk = PrefsFindString("scsicdrom", index++)) != NULL)
+    [diskArray addObject:scsiDiskFromPref(dsk, YES)];
+
+  /* SCSI disks without an ID in the prefs: as SheepShaver assigns them */
+  for (DiskType *d in diskArray)
+    if ([d isSCSI] && [d scsiID] < 0)
+      [d setScsiID:[self freeScsiIDFor:d]];
+
   /* Fetch all CDROMs */
   index = 0;
   while ((dsk = PrefsFindString("cdrom", index++)) != NULL) {
@@ -665,14 +746,56 @@ static void fillMIDIMenu(NSPopUpButton *p, BOOL output, NSString *current)
     }
   }
 
+  // "SCSI" column (not in the nib): the image is a whole disk on the
+  // emulated SCSI bus, which Drive Setup can initialize (New World ROM)
+  if ([disks tableColumnWithIdentifier:@"isSCSIcol"] == nil) {
+    NSTableColumn *scsi = makeColumn(@"isSCSIcol", @"SCSI", 44);
+    NSButtonCell *check = [[[NSButtonCell alloc] init] autorelease];
+    [check setButtonType:NSButtonTypeSwitch];
+    [check setTitle:@""];
+    [scsi setDataCell:check];
+    [scsi setEditable:YES];
+    [scsi setHeaderToolTip:@"On the emulated SCSI bus (New World ROM only): a whole disk with a partition map, which Drive Setup can initialize, or with CD-ROM ticked too, a CD image in a SCSI CD-ROM drive"];
+    NSTableColumn *path = [disks tableColumnWithIdentifier:@"pathCol"];
+    if (path && [path width] > 200)
+      [path setWidth:[path width] - 48];
+    [disks addTableColumn:scsi];
+  }
+  if ([disks tableColumnWithIdentifier:@"scsiIDcol"] == nil) {
+    NSTableColumn *idcol = makeColumn(@"scsiIDcol", @"ID", 50);
+    NSPopUpButtonCell *menu = [[[NSPopUpButtonCell alloc] initTextCell:@"" pullsDown:NO] autorelease];
+    for (int i = 0; i < 7; i++)
+      [menu addItemWithTitle:[NSString stringWithFormat:@"%d", i]];
+    [menu setBordered:NO];
+    [menu setControlSize:NSControlSizeSmall];
+    [menu setFont:[NSFont systemFontOfSize:[NSFont smallSystemFontSize]]];
+    [idcol setDataCell:menu];
+    [idcol setEditable:YES];
+    [idcol setHeaderToolTip:@"SCSI ID (0-6) of a disk on the SCSI bus; by default the first hard disk is ID 0 and the first CD-ROM ID 3"];
+    NSTableColumn *path = [disks tableColumnWithIdentifier:@"pathCol"];
+    if (path && [path width] > 200)
+      [path setWidth:[path width] - 54];
+    [disks addTableColumn:idcol];
+  }
+  if ([disks delegate] == nil)
+    [disks setDelegate:self];
+
   [disks setDataSource: self];
   [disks reloadData];
 
+  // "Boot from": Any / CD-ROM (from the nib), then the SCSI IDs
+  while ([bootFrom numberOfItems] > 2)
+    [bootFrom removeItemAtIndex:2];
+  for (int i = 0; i < 7; i++)
+    [bootFrom addItemWithObjectValue:[NSString stringWithFormat:@"SCSI %d", i]];
   int bootdriver = PrefsFindInt32("bootdriver"), active = 0;
   switch (bootdriver) {
     case 0: active = 0; break;
     case CDROMRefNum: active = 1; break;
   }
+  int bootscsi = PrefsFindInt32("bootscsi");
+  if (bootscsi >= 0 && bootscsi < 7)
+    active = 2 + bootscsi;
   [bootFrom selectItemAtIndex: active ];
 
   [romFile setStringValue: getStringFromPrefs("rom") ];
@@ -957,6 +1080,10 @@ static NSString *makeRelativeIfNecessary(NSString *path)
   // Remove all disks
   while (PrefsFindString("disk"))
     PrefsRemoveItem("disk");
+  while (PrefsFindString("scsidisk"))
+    PrefsRemoveItem("scsidisk");
+  while (PrefsFindString("scsicdrom"))
+    PrefsRemoveItem("scsicdrom");
   // Remove all cdroms; the ones in /dev/ (not shown in the list) are
   // written back after the images, so the images come first in boot order
   NSMutableArray *devCdroms = [NSMutableArray array];
@@ -971,12 +1098,18 @@ static NSString *makeRelativeIfNecessary(NSString *path)
   // Write all disks and CD images
   for (int i = 0; i < [diskArray count]; i++) {
     DiskType *d = [diskArray objectAtIndex:i];
-    PrefsAddString([d isCDROM] ? "cdrom" : "disk", [[d path] UTF8String]);
+    const char *key = [d isSCSI] ? ([d isCDROM] ? "scsicdrom" : "scsidisk") : ([d isCDROM] ? "cdrom" : "disk");
+    if ([d isSCSI] && [d scsiID] >= 0)
+      PrefsAddString(key, [[NSString stringWithFormat:@"%d:%@", [d scsiID], [d path]] UTF8String]);
+    else
+      PrefsAddString(key, [[d path] UTF8String]);
   }
   for (NSString *p in devCdroms)
     PrefsAddString("cdrom", [p UTF8String]);
 
-  PrefsReplaceInt32("bootdriver", ([bootFrom indexOfSelectedItem] == 1 ? CDROMRefNum : 0));
+  NSInteger boot = [bootFrom indexOfSelectedItem];
+  PrefsReplaceInt32("bootdriver", (boot == 1 ? CDROMRefNum : 0));
+  PrefsReplaceInt32("bootscsi", (boot >= 2 ? (int)boot - 2 : -1));
   PrefsReplaceString("rom", [[romFile stringValue] UTF8String]);
   PrefsReplaceString("extfs", [[unixRoot stringValue] UTF8String]);
   PrefsReplaceBool("nocdrom", [disableCdrom intValue]);

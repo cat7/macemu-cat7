@@ -44,6 +44,7 @@
 #include "thunks.h"
 #include "vm_alloc.h"
 #include "rsrc_patches.h"
+#include "scsi_sim.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -2057,6 +2058,49 @@ static bool patch_68k(void)
 		if ((base = find_rom_data(0x1c000, 0x28000, scsi_mgr_b_dat, sizeof(scsi_mgr_b_dat))) == 0) return false;
 	}
 	D(bug("scsi_mgr %08lx\n", base));
+	if (ScsiSimActive()) {
+		// Let the SCSI Manager 4.3 start, and register our SIM at the end of
+		// InitSCSIMgr: link a6; NewPtrSysClear(0x40c); SCSIGlobals = a0;
+		// jsr init; unlk a6; rts (zero padding follows)
+		static const uint8 init_end_dat[] = {0x4e, 0xba};	// jsr	init(pc)
+		if (memcmp(ROMBaseHost + base + 16, init_end_dat, sizeof(init_end_dat)) != 0
+		 || ReadMacInt16(ROMBase + base + 20) != 0x4e5e || ReadMacInt32(ROMBase + base + 24) != 0)
+			return false;
+		wp = (uint16 *)(ROMBaseHost + base + 20);
+		*wp++ = htons(M68K_EMUL_OP_SCSI_SIM_REGISTER);
+		*wp++ = htons(0x4e5e);			// unlk		a6
+		*wp = htons(M68K_RTS);
+
+		// InitSCSIMgr gives up unless the hardware info says there is SCSI
+		// (a ProductInfo flag and bit 6 of $2400): report that there is
+		static const uint8 scsi_avail_dat[] = {0x70, 0x00, 0x20, 0x78, 0x0d, 0xd8, 0xd1, 0xd0, 0x4a, 0x28, 0xff, 0xf9, 0x67, 0x08, 0x08, 0x38, 0x00, 0x06, 0x24, 0x00};
+		if ((base = find_rom_data(0x20000, 0x22000, scsi_avail_dat, sizeof(scsi_avail_dat))) == 0) return false;
+		D(bug("scsi_avail %08lx\n", base));
+		wp = (uint16 *)(ROMBaseHost + base);
+		*wp++ = htons(0x7001);			// moveq	#1,d0
+		*wp = htons(M68K_RTS);
+
+		// ...but no SCSI bus hardware: InitSCSIMgr passes these two bits of
+		// $dd0 to the native SCSI Manager's InitItt(), which would otherwise
+		// set up a SIM for a SCSI controller that isn't there
+		for (int bit = 0; bit < 2; bit++) {
+			const uint8 scsi_bus_dat[] = {0x70, 0x00, 0x08, 0x38, 0x00, (uint8)bit, 0x0d, 0xd0, 0x56, 0xc0, 0x4e, 0x75};
+			if ((base = find_rom_data(0x20000, 0x22000, scsi_bus_dat, sizeof(scsi_bus_dat))) == 0) return false;
+			D(bug("scsi_bus%d %08lx\n", bit, base));
+			wp = (uint16 *)(ROMBaseHost + base + 2);
+			*wp = htons(M68K_RTS);		// moveq #0,d0; rts
+		}
+
+		// Startup search, LoadSCSIDrivers: clr.b forcedBoot(a4);
+		// pea forcedBoot(a4); clr.l -(sp); bsr.l ITTBOOT; addq.w #8,sp:
+		// after the drivers are loaded, put the boot device's drives first
+		static const uint8 load_scsi_dat[] = {0x42, 0x2c, 0xff, 0xb5, 0x48, 0x6c, 0xff, 0xb5, 0x42, 0xa7, 0x61, 0xff};
+		if ((base = find_rom_data(0x2000, 0x4000, load_scsi_dat, sizeof(load_scsi_dat))) == 0) return false;
+		D(bug("load_scsi_drivers %08lx\n", base));
+		if (ReadMacInt16(ROMBase + base + 16) != 0x504f) return false;
+		wp = (uint16 *)(ROMBaseHost + base + 16);
+		*wp = htons(M68K_EMUL_OP_SCSI_SIM_BOOT);	// (does the addq.w #8,sp)
+	} else {
 	wp = (uint16 *)(ROMBaseHost + base);
 	*wp++ = htons(0x21fc);			// move.l	#xxx,0x624	(SCSIAtomic)
 	*wp++ = htons((ROMBase + base + 18) >> 16);
@@ -2074,12 +2118,13 @@ static bool patch_68k(void)
 	wp = (uint16 *)(ROMBaseHost + base + 0x20);
 	*wp++ = htons(0x7000);			// moveq	#0,d0
 	*wp = htons(M68K_RTS);
+	}
 #endif
 
 #if DISABLE_SCSI
 	// Don't access SCSI variables
 	// Remove this if SCSI Manager works!!
-	if (ROMType == ROMTYPE_NEWWORLD) {
+	if (ROMType == ROMTYPE_NEWWORLD && !ScsiSimActive()) {
 		static const uint8 scsi_var_dat[] = {0x70, 0x01, 0xa0, 0x89, 0x4a, 0x6e, 0xfe, 0xac, 0x4f, 0xef, 0x00, 0x10, 0x66, 0x00};
 		if ((base = find_rom_data(0x1f500, 0x1f600, scsi_var_dat, sizeof(scsi_var_dat))) != 0) {
 			D(bug("scsi_var %08lx\n", base));
@@ -2435,12 +2480,14 @@ void InstallDrivers(void)
 	const uintptr pb = pb_var.addr();
 
 #if DISABLE_SCSI
-	// Setup fake SCSI Globals
+	// Setup fake SCSI Globals (with our SIM, the SCSI Manager has real ones)
+	if (!ScsiSimActive()) {
 	r.d[0] = 0x1000;
 	Execute68kTrap(0xa71e, &r);		// NewPtrSysClear()
 	uint32 scsi_globals = r.a[0];
 	D(bug("Fake SCSI globals at %08lx\n", scsi_globals));
 	WriteMacInt32(0xc0c, scsi_globals);	// Set SCSIGlobals
+	}
 #endif
 
 	// Install floppy driver
