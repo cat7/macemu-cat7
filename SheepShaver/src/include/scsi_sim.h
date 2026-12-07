@@ -26,7 +26,7 @@ extern void ScsiSimInit(void);
 extern void ScsiSimExit(void);
 
 // True if the ROM's SCSI Manager 4.3 is to be started with our SIM
-// (New World ROM and at least one "scsidisk" or "scsicdrom" image)
+// (New World or TNT ROM and at least one "scsidisk" or "scsicdrom" image)
 extern bool ScsiSimActive(void);
 
 // EMUL_OP handlers
@@ -37,5 +37,13 @@ extern void ScsiSimBootOrder(void);				// startup search: the boot device's driv
 
 // SCSI ID to start up from ("bootscsi" pref), -1 if none
 extern int ScsiSimBootID(void);
+
+// The old SCSI Manager calls (_SCSIDispatch, emulated in scsi.cpp) go to the
+// same devices: the old call interface of the SCSI Manager 4.3 only reaches
+// SIMs for real SCSI chips
+extern bool ScsiSimTargetPresent(int id);
+extern bool ScsiSimOldCommand(int id, int lun, const uint8 *cdb, int cdb_len, bool reading,
+                              int sg_size, uint8 **sg_ptr, uint32 *sg_len, uint16 *stat);
+extern uint32 ScsiSimOldDispatch(uint16 selector);	// SCSI Manager 4.3's _SCSIDispatch, 0 if not active
 
 #endif

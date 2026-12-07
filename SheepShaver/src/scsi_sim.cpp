@@ -50,6 +50,7 @@
 #include "thunks.h"
 #include "rom_patches.h"
 #include "scsi_sim.h"
+#include "scsi.h"
 #include "macos_util.h"
 #include "xpram.h"
 #include "disk.h"
@@ -108,7 +109,7 @@ enum {
 	biMaxIOpbSize = 46, biFeatureFlags = 48, biVersionNumber = 52, biHBAInquiry = 53,
 	biHiBusID = 68, biInitiatorID = 69, biFlagsSupported = 76, biMaxTarget = 84,
 	biMaxLUN = 86, biSIMVendor = 88, biHBAVendor = 104, biControllerFamily = 120,
-	biControllerType = 136, biSIMversion = 156, biHBAversion = 160,
+	biControllerType = 136, biXPTversion = 152, biSIMversion = 156, biHBAversion = 160,
 	SIZEOF_SCSIBusInquiryPB = 172
 };
 
@@ -150,6 +151,7 @@ static scsi_disk targets[MAX_TARGETS];
 static int num_targets = 0;
 static uint32 make_callback = 0;	// XPT's MakeCallback (68k-callable)
 static int bus_id = -1;
+static uint32 old_dispatch = 0;		// SCSI Manager 4.3's _SCSIDispatch
 
 
 /*
@@ -290,7 +292,7 @@ void ScsiSimExit(void)
 
 bool ScsiSimActive(void)
 {
-	return ROMType == ROMTYPE_NEWWORLD && (PrefsFindString("scsidisk", 0) != NULL || PrefsFindString("scsicdrom", 0) != NULL);
+	return (ROMType == ROMTYPE_NEWWORLD || ROMType == ROMTYPE_TNT) && (PrefsFindString("scsidisk", 0) != NULL || PrefsFindString("scsicdrom", 0) != NULL);
 }
 
 
@@ -418,7 +420,10 @@ void ScsiSimRegister(void)
 	WriteMacInt32(info + siSIMInterruptPoll, sim_poll);
 	WriteMacInt32(info + siNewOldCall, sim_rts);
 	WriteMacInt16(info + siIOPBSize, SIZEOF_SCSI_IO);
-	WriteMacInt8(info + siOldCallCapable, 0);
+	// Old SCSI Manager calls reach our devices (_SCSIDispatch is emulated,
+	// see below): this also makes the XPT map the old SCSI IDs 0-6 to our
+	// bus (SCSIGetVirtualIDInfo), which Drive Setup 1.0 relies on
+	WriteMacInt8(info + siOldCallCapable, 1);
 
 	r.d[0] = 2;							// xptSCSIRegisterBus
 	r.a[0] = info;
@@ -427,6 +432,20 @@ void ScsiSimRegister(void)
 	make_callback = ReadMacInt32(info + siMakeCallback);
 	bus_id = err == 0 ? ReadMacInt16(info + siBusID) : -1;
 	D(bug("SCSIRegisterBus returned %d, bus %d, MakeCallback %08x\n", err, bus_id, make_callback));
+
+	// Old SCSI Manager calls (_SCSIDispatch) to our devices: what the
+	// emulation in emul_op.cpp doesn't handle goes on to the SCSI Manager 4.3
+	if (bus_id == 0) {
+		static const uint8 scsi_dispatch_template[] = {
+			M68K_EMUL_OP_SCSI_DISPATCH >> 8, M68K_EMUL_OP_SCSI_DISPATCH & 0xff,
+			0x4e, 0xd0						// jmp		(a0)
+		};
+		BUILD_SHEEPSHAVER_PROCEDURE(scsi_dispatch);
+		old_dispatch = ReadMacInt32(0xe54);
+		WriteMacInt32(0xe54, scsi_dispatch);
+		SCSIReset();
+		D(bug("_SCSIDispatch %08x -> %08x\n", old_dispatch, scsi_dispatch));
+	}
 }
 
 int16 ScsiSimInitProc(uint32 info)
@@ -563,7 +582,7 @@ static void geometry(uint32 blocks, uint32 &cyls, uint8 &heads, uint16 &sectors)
 }
 
 // Append mode page `page` to buf, returns its length (0 = unknown page)
-static int mode_page(const scsi_disk &d, uint8 page, uint8 *buf)
+static int mode_page(const scsi_disk &d, uint8 page, int page_control, uint8 *buf)
 {
 	uint32 cyls; uint8 heads; uint16 sectors;
 	geometry(d.blocks, cyls, heads, sectors);
@@ -592,6 +611,14 @@ static int mode_page(const scsi_disk &d, uint8 page, uint8 *buf)
 			memset(buf, 0, 12);
 			buf[0] = 0x08; buf[1] = 10;
 			return 12;
+		case 0x30:	// Apple vendor page of Apple's drive firmware: Drive Setup only
+					// initializes drives with it (unlike the CD-ROM page, the
+					// string follows the page header directly)
+			memset(buf, 0, 24);
+			buf[0] = 0x30; buf[1] = 22;
+			if (page_control != 1)
+				memcpy(buf + 2, "APPLE COMPUTER, INC   ", 22);
+			return 24;
 		default:
 			return 0;
 	}
@@ -800,9 +827,13 @@ static uint8 execute_cdb(scsi_disk &d, const uint8 *cdb, int cdb_len,
 				memcpy(inq + 16, "CD-ROM CDU-8003A", 16);
 				memcpy(inq + 32, "1.9a", 4);
 			} else {
-				memcpy(inq + 8, " SEAGATE", 8);
-				memcpy(inq + 16, "          ST225N", 16);
-				memcpy(inq + 32, "1.0 ", 4);
+				// A Quantum Fireball TM 2.1 GB with Apple firmware: the
+				// disk utilities of the time only initialize drives they
+				// know (Drive Setup 1.0: "QUANTUM,FIREBALL*" plus the
+				// Apple mode page 0x30), and take the size from READ CAPACITY
+				memcpy(inq + 8, "QUANTUM ", 8);
+				memcpy(inq + 16, "FIREBALL_TM2110S", 16);
+				memcpy(inq + 32, "300X", 4);
 			}
 			uint32 alloc = cdb[4];
 			in.assign(inq, inq + (alloc < sizeof(inq) ? alloc : sizeof(inq)));
@@ -838,15 +869,16 @@ static uint8 execute_cdb(scsi_disk &d, const uint8 *cdb, int cdb_len,
 			uint8 buf[32];
 			D(bug(" MODE SENSE page %02x pc %d\n", page, page_control));
 			if (page == 0x3f) {
-				static const uint8 disk_pages[] = {0x01, 0x03, 0x04, 0x08, 0x00};
+				static const uint8 disk_pages[] = {0x01, 0x03, 0x04, 0x08, 0x30, 0x00};
 				static const uint8 cd_pages[] = {0x01, 0x0d, 0x0e, 0x2a, 0x30};
 				const uint8 *pages = d.cdrom ? cd_pages : disk_pages;
-				for (size_t i = 0; i < 5; i++) {
-					int n = d.cdrom ? mode_page_cdrom(d, pages[i], page_control, buf) : mode_page(d, pages[i], buf);
+				size_t num_pages = d.cdrom ? sizeof(cd_pages) : sizeof(disk_pages);
+				for (size_t i = 0; i < num_pages; i++) {
+					int n = d.cdrom ? mode_page_cdrom(d, pages[i], page_control, buf) : mode_page(d, pages[i], page_control, buf);
 					r.insert(r.end(), buf, buf + n);
 				}
 			} else {
-				int n = d.cdrom ? mode_page_cdrom(d, page, page_control, buf) : mode_page(d, page, buf);
+				int n = d.cdrom ? mode_page_cdrom(d, page, page_control, buf) : mode_page(d, page, page_control, buf);
 				if (n == 0) {
 					set_sense(d, SENSE_ILLEGAL_REQUEST, 0x24);
 					return STATUS_CHECK_CONDITION;
@@ -978,20 +1010,66 @@ static void exec_io(uint32 pb)
 	WriteMacInt16(pb + pbResult, (uint16)scsiNonZeroStatus);
 }
 
+/*
+ *  Old SCSI Manager calls (SCSIGet/SCSISelect/SCSICmd/SCSIRead/SCSIComplete,
+ *  emulated in scsi.cpp, which collects the TIB's transfers into an S/G list)
+ */
+
+uint32 ScsiSimOldDispatch(uint16 selector)
+{
+	D(bug("_SCSIDispatch selector %d to the SCSI Manager 4.3\n", selector));
+	return old_dispatch;
+}
+
+bool ScsiSimTargetPresent(int id)
+{
+	return id >= 0 && id < MAX_TARGETS && targets[id].fh != NULL;
+}
+
+bool ScsiSimOldCommand(int id, int lun, const uint8 *cdb, int cdb_len, bool reading,
+                       int sg_size, uint8 **sg_ptr, uint32 *sg_len, uint16 *stat)
+{
+	*stat = 0;
+	if (!ScsiSimTargetPresent(id) || lun != 0)
+		return false;
+	scsi_disk &d = targets[id];
+
+	std::vector<segment> segs;
+	for (int i = 0; i < sg_size; i++) {
+		segment s = {Host2MacAddr(sg_ptr[i]), sg_len[i]};
+		segs.push_back(s);
+	}
+	std::vector<uint8> in;
+	uint32 transferred = 0;
+	uint8 status = execute_cdb(d, cdb, cdb_len, segs, in, transferred);
+	if (!in.empty() && reading)
+		transferred = copy_to_mac(segs, &in[0], in.size());
+	D(bug(" old call ID %d cmd %02x -> status %d, %u bytes\n", id, cdb[0], status, transferred));
+	*stat = status;
+	return true;
+}
+
 static void bus_inquiry(uint32 pb)
 {
 	if (ReadMacInt16(pb + pbLength) < SIZEOF_SCSIBusInquiryPB) {
 		WriteMacInt16(pb + pbResult, (uint16)-7872);	// scsiPBLengthError
 		return;
 	}
+
+	// Every field gets a value: callers (like Drive Setup 1.0 under Mac OS
+	// 7.5.3) don't clear the parameter block, and range-check what they get.
+	// Keep what the XPT may have put in already (I/O PB sizes, XPT version)
+	uint16 io_pb_size = ReadMacInt16(pb + biIOpbSize), max_io_pb_size = ReadMacInt16(pb + biMaxIOpbSize);
+	uint32 xpt_version = ReadMacInt32(pb + biXPTversion);
+	Mac_memset(pb + biEngineCount, 0, SIZEOF_SCSIBusInquiryPB - biEngineCount);
+	WriteMacInt32(pb + biXPTversion, xpt_version);
 	WriteMacInt16(pb + biEngineCount, 0);
 	WriteMacInt16(pb + biMaxTransferType, 1);
 	WriteMacInt32(pb + biDataTypes, (1 << scsiDataBuffer) | (1 << scsiDataSG));
-	if (ReadMacInt16(pb + biIOpbSize) == 0)
-		WriteMacInt16(pb + biIOpbSize, SIZEOF_SCSI_IO);
-	if (ReadMacInt16(pb + biMaxIOpbSize) == 0)
-		WriteMacInt16(pb + biMaxIOpbSize, SIZEOF_SCSI_IO);
-	WriteMacInt32(pb + biFeatureFlags, 0x80);		// scsiBusInternal
+	WriteMacInt16(pb + biIOpbSize, io_pb_size ? io_pb_size : SIZEOF_SCSI_IO);
+	WriteMacInt16(pb + biMaxIOpbSize, max_io_pb_size ? max_io_pb_size : SIZEOF_SCSI_IO);
+	WriteMacInt8(pb + biHiBusID, bus_id > 0 ? bus_id : 0);
+	WriteMacInt32(pb + biFeatureFlags, 0x80 | 0x10);	// scsiBusInternal, scsiBusOldCallCapable
 	WriteMacInt8(pb + biVersionNumber, 1);
 	WriteMacInt8(pb + biHBAInquiry, 0);
 	WriteMacInt8(pb + biInitiatorID, 7);
