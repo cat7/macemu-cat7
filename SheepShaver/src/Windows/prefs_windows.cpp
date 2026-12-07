@@ -37,10 +37,6 @@ prefs_desc platform_prefs_items[] = {
 	{"mousewheelmode", TYPE_INT32, false,  "mouse wheel support mode (0=page up/down, 1=cursor up/down)"},
 	{"mousewheellines", TYPE_INT32, false, "number of lines to scroll in mouse wheel mode 1"},
 	{"idlewait", TYPE_BOOLEAN, false,      "sleep when idle"},
-	{"keycodes", TYPE_BOOLEAN, false,      "use keycodes rather than keysyms to decode keyboard"},
-	{"keycodefile", TYPE_STRING, false,    "path of keycode translation file"},
-	{"mousewheelmode", TYPE_INT32, false,  "mouse wheel support mode (0=page up/down, 1=cursor up/down)"},
-	{"mousewheellines", TYPE_INT32, false, "number of lines to scroll in mouse wheel mode 1"},
 	{"enableextfs", TYPE_BOOLEAN, false,   "enable extfs system"},
 	{"debugextfs", TYPE_BOOLEAN, false,    "debug extfs system"},
 	{"extdrives", TYPE_STRING, false,      "define allowed extfs drives"},
@@ -119,6 +115,11 @@ void SavePrefs(void)
 		SavePrefsToStream(f);
 		fclose(f);
 	}
+}
+
+void SavePrefsItem(const char *name)
+{
+	UpdatePrefsFileItem(prefs_path.c_str(), name);
 }
 
 

@@ -250,8 +250,36 @@ void ScsiSimInit(void)
 	}
 }
 
+// Keep the Mac's startup disk choice: main.cpp writes "bootscsi" into PRAM at
+// every start, so a SCSI device picked in the Startup Disk control panel
+// would only last until SheepShaver quits. Put that choice into "bootscsi".
+static void save_boot_choice(void)
+{
+	if (num_targets == 0 || !ScsiSimActive())
+		return;
+	int old_id = ScsiSimBootID();
+	int new_id = old_id;
+	if (XPRAM[0x137a] != 0 || XPRAM[0x137b] != 0) {
+		// Not a SCSI device (a driver reference number, like bootdriver
+		// writes): the Mac starts up from a plain disk or CD-ROM drive
+		new_id = -1;
+	} else {
+		int id = XPRAM[0x1378] >> 3;
+		// All zero is ID 0, or what main.cpp wrote without "bootscsi"
+		bool zero = XPRAM[0x1378] == 0 && XPRAM[0x1379] == 0;
+		if (id < MAX_TARGETS && targets[id].fh != NULL && !(zero && old_id < 0))
+			new_id = id;
+	}
+	if (new_id == old_id)
+		return;
+	printf("Startup disk changed in Mac OS: \"bootscsi %d\" saved\n", new_id);
+	PrefsReplaceInt32("bootscsi", new_id);
+	SavePrefsItem("bootscsi");
+}
+
 void ScsiSimExit(void)
 {
+	save_boot_choice();
 	for (int i = 0; i < MAX_TARGETS; i++) {
 		if (targets[i].fh)
 			Sys_close(targets[i].fh);
