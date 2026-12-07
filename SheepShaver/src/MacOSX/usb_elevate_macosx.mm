@@ -128,9 +128,17 @@ void USBAskpassMainIfRequested(void)
 		[NSApp finishLaunching];
 		[NSApp activateIgnoringOtherApps:YES];
 		NSAlert *alert = [[[NSAlert alloc] init] autorelease];
-		[alert setMessageText:@"SheepShaver wants to pass USB devices through to Mac OS"];
-		[alert setInformativeText:@"macOS gives devices it has drivers for (disks, cameras, audio) only to a program "
-		                          @"running as administrator. Enter your password to start SheepShaver that way."];
+		const char *why = getenv(ASKPASS_ENV);
+		bool usb = strstr(why, "usb") != NULL, net = strstr(why, "net") != NULL;
+		[alert setMessageText:usb && net ? @"SheepShaver wants to pass USB devices through to Mac OS and use vmnet networking"
+		                     : usb ? @"SheepShaver wants to pass USB devices through to Mac OS"
+		                           : @"SheepShaver wants to use vmnet networking"];
+		NSString *info = @"";
+		if (usb)
+			info = [info stringByAppendingString:@"macOS gives devices it has drivers for (disks, cameras, audio) only to a program running as administrator. "];
+		if (net)
+			info = [info stringByAppendingString:@"macOS lets only a program running as administrator create a vmnet network interface. "];
+		[alert setInformativeText:[info stringByAppendingString:@"Enter your password to start SheepShaver that way."]];
 		[alert addButtonWithTitle:@"OK"];
 		[alert addButtonWithTitle:@"Cancel"];
 		NSSecureTextField *field = [[[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)] autorelease];
@@ -150,7 +158,11 @@ bool USBRelaunchAsRootIfNeeded(const std::vector<std::string> &args)
 {
 	if (geteuid() == 0 || getenv(ELEVATED_ENV) != NULL)
 		return false;
-	if (!PrefsFindBool("usbuim") || !wanted_device_present())
+	// USB devices to pass through, and/or vmnet networking (root only)
+	bool want_usb = PrefsFindBool("usbuim") && wanted_device_present();
+	const char *ether = PrefsFindString("ether");
+	bool want_vmnet = ether != NULL && strncmp(ether, "vmnet", 5) == 0;
+	if (!want_usb && !want_vmnet)
 		return false;
 
 	char exe[PATH_MAX], real_exe[PATH_MAX];
@@ -164,7 +176,7 @@ bool USBRelaunchAsRootIfNeeded(const std::vector<std::string> &args)
 	// started through Authorization Services has no session and is refused.
 	std::vector<std::string> env;
 	env.push_back(std::string("SUDO_ASKPASS=") + real_exe);
-	env.push_back(std::string(ASKPASS_ENV) + "=1");
+	env.push_back(std::string(ASKPASS_ENV) + "=" + (want_usb && want_vmnet ? "usb+net" : want_usb ? "usb" : "net"));
 	const char *keep[] = {"HOME", "USER", "LOGNAME", "XDG_CONFIG_HOME", "LANG", "TMPDIR", NULL};
 	for (int i = 0; keep[i]; i++) {
 		const char *v = getenv(keep[i]);
@@ -179,7 +191,8 @@ bool USBRelaunchAsRootIfNeeded(const std::vector<std::string> &args)
 	validate.push_back("-v");
 	int r = run_and_wait("/usr/bin/sudo", validate, env);
 	if (r != 0) {
-		fprintf(stderr, "USB: not running as root, devices with macOS drivers stay with macOS\n");
+		fprintf(stderr, "Not running as root:%s%s\n", want_usb ? " devices with macOS drivers stay with macOS." : "",
+		        want_vmnet ? " vmnet networking falls back to slirp." : "");
 		return false;
 	}
 

@@ -96,6 +96,10 @@ extern "C" {
 }
 #endif
 
+#ifdef HAVE_VMNET
+#include "ether_vmnet_macosx.h"
+#endif
+
 #include "cpu_emulation.h"
 #include "main.h"
 #include "macos_util.h"
@@ -122,7 +126,8 @@ enum {
 	NET_IF_TUNTAP,
 	NET_IF_SLIRP,
 	NET_IF_VDE,
-	NET_IF_ETHERHELPER
+	NET_IF_ETHERHELPER,
+	NET_IF_VMNET
 };
 
 
@@ -323,6 +328,22 @@ bool ether_init(void)
 	else if (strncmp(name, "etherhelper", 10) == 0)
 		 net_if_type = NET_IF_ETHERHELPER;
 #endif
+#ifdef HAVE_VMNET
+	else if (VmnetIsVmnetPref(name)) {
+		if (geteuid() == 0) {
+			net_if_type = NET_IF_VMNET;
+			printf("selected Ethernet device type %s\n", name);
+		} else {
+			// No root (password prompt cancelled): NAT through slirp instead
+			printf("WARNING: %s needs root, using slirp\n", name);
+#ifdef HAVE_SLIRP
+			net_if_type = NET_IF_SLIRP;
+#else
+			return false;
+#endif
+		}
+	}
+#endif
 	else {
 		net_if_type = NET_IF_SHEEPNET;
 		printf("selected Ethernet device type sheep_net\n");
@@ -426,7 +447,34 @@ bool ether_init(void)
 	}
 #endif
 
-	if (net_if_type != NET_IF_SLIRP && net_if_type != NET_IF_VDE) {
+#ifdef HAVE_VMNET
+	if (net_if_type == NET_IF_VMNET) {
+		// Locally administered address, the same every run for the same
+		// volumes (so a DHCP server hands out the same IP address again)
+		uint32 h = 2166136261u;
+		const char *keys[] = {"disk", "scsidisk", NULL};
+		for (int k = 0; keys[k]; k++) {
+			const char *v;
+			for (int i = 0; (v = PrefsFindString(keys[k], i)) != NULL; i++)
+				for (; *v; v++)
+					h = (h ^ (uint8)*v) * 16777619u;
+		}
+		ether_addr[0] = 0x02;
+		ether_addr[1] = 0x53;	// 'S'
+		ether_addr[2] = 0x53;
+		ether_addr[3] = h >> 16;
+		ether_addr[4] = h >> 8;
+		ether_addr[5] = h;
+		char err[256];
+		fd = VmnetOpen(name, ether_addr, err, sizeof(err));
+		if (fd < 0) {
+			WarningAlert(err);
+			goto open_error;
+		}
+	}
+#endif
+
+	if (net_if_type != NET_IF_SLIRP && net_if_type != NET_IF_VDE && net_if_type != NET_IF_VMNET) {
 		fd = open(dev_name, O_RDWR);
 		if (fd < 0) {
 			sprintf(str, GetString(STR_NO_SHEEP_NET_DRIVER_WARN), dev_name, strerror(errno));
@@ -522,6 +570,10 @@ bool ether_init(void)
 		ether_addr[4] = 0x34;
 		ether_addr[5] = 0x56;
 #endif
+#ifdef HAVE_VMNET
+	} else if (net_if_type == NET_IF_VMNET) {
+		// set above
+#endif
 	} else
 		ioctl(fd, SIOCGIFADDR, ether_addr);
 	D(bug("Ethernet address %02x %02x %02x %02x %02x %02x\n", ether_addr[0], ether_addr[1], ether_addr[2], ether_addr[3], ether_addr[4], ether_addr[5]));
@@ -535,6 +587,10 @@ bool ether_init(void)
 
 open_error:
 	stop_thread();
+#ifdef HAVE_VMNET
+	if (net_if_type == NET_IF_VMNET)
+		VmnetClose();
+#endif
 
 	if (fd > 0) {
 		close(fd);
@@ -568,6 +624,11 @@ void ether_exit(void)
 	// Shut down TUN/TAP interface
 	if (net_if_type == NET_IF_TUNTAP)
 		execute_network_script("down");
+
+#ifdef HAVE_VMNET
+	if (net_if_type == NET_IF_VMNET)
+		VmnetClose();
+#endif
 
 	// Free TUN/TAP device name
 	if (net_if_name)
@@ -909,6 +970,11 @@ static int16 ether_do_write(uint32 arg)
 
 		return noErr;
 	} else
+#endif
+#ifdef HAVE_VMNET
+	if (net_if_type == NET_IF_VMNET)
+		return VmnetSend(packet, len) ? noErr : excessCollsns;
+	else
 #endif
 #ifdef ENABLE_MACOSX_ETHERHELPER
 	if (net_if_type == NET_IF_ETHERHELPER) {

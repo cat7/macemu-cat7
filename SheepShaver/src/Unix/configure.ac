@@ -651,6 +651,7 @@ AC_CHECK_FRAMEWORK(AudioToolbox, [#include <AudioToolbox/AudioToolbox.h>])
 AC_CHECK_FRAMEWORK(CoreMIDI, [#include <CoreMIDI/CoreMIDI.h>])
 AC_CHECK_FRAMEWORK(AppKit, [])
 AC_CHECK_FRAMEWORK(Metal, [])
+AC_CHECK_FRAMEWORK(vmnet, [#include <vmnet/vmnet.h>])
 
 dnl Select system-dependant sources.
 SERIALSRC=serial_unix.cpp
@@ -691,6 +692,11 @@ darwin*)
   fi
   if [[ "x$ac_cv_framework_IOKit" = "xyes" -a "x$ac_cv_framework_CoreFoundation" = "xyes" ]]; then
     EXTRASYSSRCS="$EXTRASYSSRCS ../MacOSX/sys_darwin.cpp"
+  fi
+  dnl "ether vmnet..." talks to vmnet.framework (shared/host/bridged networking)
+  if [[ "x$ac_cv_framework_vmnet" = "xyes" ]]; then
+    EXTRASYSSRCS="$EXTRASYSSRCS ../MacOSX/ether_vmnet_macosx.cpp"
+    AC_DEFINE(HAVE_VMNET, 1, [Define if vmnet.framework networking is available.])
   fi
   dnl A serial port set to "midi" talks to CoreMIDI
   if [[ "x$ac_cv_framework_CoreMIDI" = "xyes" -a "x$ac_cv_framework_AudioToolbox" = "xyes" ]]; then

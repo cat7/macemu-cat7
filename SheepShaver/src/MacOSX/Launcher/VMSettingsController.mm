@@ -33,6 +33,9 @@
 #endif
 
 #include <unistd.h>
+#ifdef HAVE_VMNET
+#include <vmnet/vmnet.h>
+#endif
 
 #ifdef USE_SDL_VIDEO
 #ifdef USE_SDL3
@@ -704,6 +707,39 @@ static void fillMIDIMenu(NSPopUpButton *p, BOOL output, NSString *current)
 
 #endif
 
+// The "Ethernet" text field (nib) becomes a combo box with the network
+// modes; other values (tap, etherhelper/...) can still be typed
+- (void) makeEthernetMenu
+{
+  if ([ethernetInterface isKindOfClass:[NSComboBox class]] || [ethernetInterface superview] == nil)
+    return;
+  NSComboBox *box = [[[NSComboBox alloc] initWithFrame:[ethernetInterface frame]] autorelease];
+  [box setAutoresizingMask:[ethernetInterface autoresizingMask]];
+  [box setFont:[ethernetInterface font]];
+  [box setCompletes:NO];
+  [box setNumberOfVisibleItems:8];
+  [box addItemWithObjectValue:@"slirp"];
+#ifdef HAVE_VMNET
+  [box addItemWithObjectValue:@"vmnet"];
+  [box addItemWithObjectValue:@"vmnet-host"];
+  xpc_object_t list = vmnet_copy_shared_interface_list();
+  if (list) {
+    for (size_t i = 0; i < xpc_array_get_count(list); i++)
+      [box addItemWithObjectValue:[NSString stringWithFormat:@"vmnet-bridged:%s", xpc_array_get_string(list, i)]];
+    xpc_release(list);
+  }
+  [box setToolTip:@"slirp: NAT for TCP and UDP, no administrator rights needed.\n"
+                  @"vmnet: NAT through macOS with DHCP; the host and other VMs can reach the Mac.\n"
+                  @"vmnet-host: a network with the host only.\n"
+                  @"vmnet-bridged:<interface>: directly on the network of that interface (router DHCP, AppleTalk, file sharing).\n"
+                  @"vmnet asks for an administrator password when SheepShaver starts; without it, slirp is used."];
+#else
+  [box setToolTip:@"slirp: NAT for TCP and UDP"];
+#endif
+  [[ethernetInterface superview] replaceSubview:ethernetInterface with:box];
+  ethernetInterface = box;
+}
+
 - (void) setupGUI
 {
   diskArray = [[NSMutableArray alloc] init];
@@ -865,6 +901,7 @@ static void fillMIDIMenu(NSPopUpButton *p, BOOL output, NSString *current)
 
   [modemPort setStringValue: getStringFromPrefs("seriala") ];
   [printerPort setStringValue: getStringFromPrefs("serialb") ];
+  [self makeEthernetMenu];
   [ethernetInterface setStringValue: getStringFromPrefs("ether") ];
 
   [self addMIDITab];
