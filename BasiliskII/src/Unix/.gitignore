@@ -29,3 +29,6 @@ g_resource.cpp
 
 patches/*
 .pc*
+
+# macOS app bundle (make BasiliskII_app)
+BasiliskII.app/
