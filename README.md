@@ -11,18 +11,33 @@ This fork of [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu) adds 
 - **Clipboard**: copying Japanese and other non-Roman text no longer corrupts it on Windows.
 - **ExtFS**: file creation and modification dates stay correct across time zones and daylight saving time. The creation date can now be set.
 - **SDL3**: SheepShaver and BasiliskII build with SDL3 on Windows and macOS. Mouse grabbing, window placement and DPI handling are fixed.
+- **SCSI**: SheepShaver has an emulated SCSI bus for the SCSI Manager 4.3, so Drive Setup can initialize disk images. Both emulators can use whole-disk SCSI images and SCSI CD-ROM drives (`scsidisk`, `scsicdrom`) and start up from them.
+- **Settings app**: a new settings editor built on Dear ImGui and SDL3 for both emulators, on Windows, macOS and Linux. It replaces the GTK settings window on Windows.
+- **vmnet** (macOS): shared, host-only and bridged networking through Apple's vmnet framework. It needs root.
 
 ### Downloads
 
-SheepShaver builds of this fork, 6 December 2026 ([release page](https://github.com/cat7/macemu-cat7/releases/tag/sheepshaver-2026-12-06)):
+Builds of this fork, 8 December 2026. Each zip includes the emulator and its settings app. No Mac ROM or system software is included.
+
+**SheepShaver** ([release page](https://github.com/cat7/macemu-cat7/releases/tag/sheepshaver-2026-12-08)):
 
 | Platform | Download | Notes |
 |---|---|---|
-| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal app (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-06/SheepShaver-USB-Audio-in-Rave-ExtFS-Midi-91-92-universal_06-12-2026.zip) | Not notarized: see [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
-| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-06/SheepShaver-USB-Audio-in-Rave-ExtFS-Midi-91-92_06-12-2026.zip) | JIT. Includes `winusb-switch.exe` for USB pass-through. |
+| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal apps (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-08/SheepShaver-USB-Audio-in-Rave-ExtFS-Midi-91-92-universal_08-12-2026.zip) | Not notarized: see [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
+| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-08/SheepShaver-USB-Audio-in-Rave-ExtFS-Midi-91-92_08-12-2026.zip) | JIT. Includes `winusb-switch.exe` for USB pass-through. |
 | Linux | build from source | See [Linux build test](#linux-build-test). |
 
-Both zips include `SheepShaver-USB-RAVE-Utilities.iso`, a CD image with the SheepShaver RAVE extension and USB Adapter Card Support 1.4.6, which USB pass-through needs. No Mac OS ROM or system software is included.
+Both SheepShaver zips include `SheepShaver-USB-RAVE-Utilities.iso`, a CD image with the SheepShaver RAVE extension and USB Adapter Card Support 1.4.6, which USB pass-through needs.
+
+**BasiliskII** ([release page](https://github.com/cat7/macemu-cat7/releases/tag/basiliskii-2026-12-08)):
+
+| Platform | Download | Notes |
+|---|---|---|
+| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal apps (zip)](https://github.com/cat7/macemu-cat7/releases/download/basiliskii-2026-12-08/BasiliskII-macOS-universal_08-12-2026.zip) | Not notarized: open it as described in [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
+| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/basiliskii-2026-12-08/BasiliskII-Windows_08-12-2026.zip) | JIT. |
+| Linux | build from source | See [Linux build test](#linux-build-test). |
+
+For System 7.x, choose the Mac IIci model in BasiliskII's settings: System 7.1 crashes at startup with the Quadra 900 model.
 
 ### Linux build test
 
@@ -37,7 +52,9 @@ These were build tests only: the emulators weren't run on Linux.
 
 ### Opening SheepShaver on macOS
 
-The macOS build of SheepShaver is a universal app that runs on macOS 10.13 or later on Intel Macs and macOS 11 or later on Apple Silicon. SDL3 and libusb are included in the app. `SheepShaver/src/MacOSX/build_universal_app.sh` builds it.
+The macOS builds of SheepShaver and BasiliskII are universal apps that run on macOS 10.13 or later on Intel Macs and macOS 11 or later on Apple Silicon. SDL3 (and for SheepShaver, libusb) is included in the apps. `SheepShaver/src/MacOSX/build_universal_app.sh` and `BasiliskII/src/MacOSX/build_universal_app.sh` build them, each with its settings app.
+
+The same steps apply to the settings apps and to BasiliskII.
 
 The app isn't notarized by Apple, so the first time you open it, Gatekeeper blocks it. Use one of these methods.
 

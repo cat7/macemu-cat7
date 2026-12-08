@@ -1,6 +1,7 @@
 #!/bin/bash
 #
 #  build_universal_app.sh - Build a self-contained, universal SheepShaver.app
+#  and "SheepShaver Settings.app"
 #
 #  Produces SheepShaver.app with an arm64 slice (macOS 11.0 and later,
 #  interpreter) and an x86_64 slice (macOS 10.13 and later, JIT), and with
@@ -8,7 +9,7 @@
 #  runs on Macs without Homebrew. The app is ad-hoc signed, not notarized.
 #
 #  Usage: build_universal_app.sh [work dir]     (default: ./build-universal)
-#  The result is <work dir>/out/SheepShaver.app.
+#  The results are in <work dir>/out.
 #
 #  Needs Xcode (or its command line tools), cmake, autoconf, automake,
 #  pkg-config and Rosetta 2 on an Apple Silicon Mac. Homebrew's own SDL3 and
@@ -95,7 +96,13 @@ for a in arm64 x86_64; do
 		--with-bincue --disable-vosf --with-libusb $jit \
 		CC="clang $cc" CXX="clang++ $cc" OBJC="clang $cc" OBJCXX="clang++ $cc" >configure.log 2>&1 \
 		|| die "configure failed, see $PWD/configure.log"
+	mkdir -p obj
 	$run make -j $JOBS SheepShaver_app >build.log 2>&1 || die "build failed, see $PWD/build.log"
+
+	log "SheepShaver Settings $a (macOS $min+)"
+	cd "$tree/BasiliskII/src/imgui_prefs"
+	make EMU=sheepshaver clean >/dev/null
+	$run make -j $JOBS EMU=sheepshaver CXX="clang++ $cc" >build.log 2>&1 || die "build failed, see $PWD/build.log"
 done
 
 # ---- Universal app ----
@@ -135,5 +142,38 @@ if otool -L "$BIN" "$APP/Contents/Frameworks/"*.dylib | grep -E '^\s' | grep -vE
 	die "the app still links to the libraries listed above"
 fi
 
-log "Done: $APP"
-lipo -info "$BIN"
+# ---- Universal settings app ----
+
+log "Assembling the universal settings app"
+SAPP="$OUT/SheepShaver Settings.app"
+SBIN=$SAPP/Contents/MacOS/SheepShaverPrefs
+mkdir -p "$SAPP/Contents/MacOS" "$SAPP/Contents/Resources" "$SAPP/Contents/Frameworks"
+sed -e "s/BasiliskIIPrefs/SheepShaverPrefs/; s/Basilisk II Settings/SheepShaver Settings/; s/net.cebix.basiliskii.settings/net.cebix.sheepshaver.settings/; s/BasiliskII.icns/SheepShaver.icns/" \
+	"$REPO/BasiliskII/src/imgui_prefs/Info.plist" >"$SAPP/Contents/Info.plist"
+cp "$REPO/SheepShaver/src/MacOSX/SheepShaver.icns" "$SAPP/Contents/Resources/"
+lipo -create "$WORK"/tree-{arm64,x86_64}/BasiliskII/src/imgui_prefs/SheepShaverPrefs -output "$SBIN"
+strip -x "$SBIN"
+cp "$DEPS/lib/libSDL3.0.dylib" "$SAPP/Contents/Frameworks/"
+chmod u+w "$SAPP/Contents/Frameworks/"*
+for old in $(otool -L "$SBIN" | awk '/libSDL3\.0\.dylib/ {print $1}' | sort -u); do
+	[ "$old" = @rpath/libSDL3.0.dylib ] || install_name_tool -change "$old" @rpath/libSDL3.0.dylib "$SBIN"
+done
+for rp in $(otool -l "$SBIN" | awk '/cmd LC_RPATH/ {getline; getline; print $2}' | sort -u); do
+	install_name_tool -delete_rpath "$rp" "$SBIN"
+done
+install_name_tool -add_rpath @executable_path/../Frameworks "$SBIN"
+SPLIST=$SAPP/Contents/Info.plist
+/usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $MIN_X86_64" "$SPLIST" 2>/dev/null \
+	|| /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string $MIN_X86_64" "$SPLIST"
+/usr/libexec/PlistBuddy -c "Delete :LSArchitecturePriority" "$SPLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :LSArchitecturePriority array" \
+	-c "Add :LSArchitecturePriority:0 string arm64" -c "Add :LSArchitecturePriority:1 string x86_64" "$SPLIST"
+codesign --force --sign - "$SAPP/Contents/Frameworks/"*.dylib
+codesign --force --sign - "$SAPP"
+codesign --verify --strict "$SAPP"
+if otool -L "$SBIN" "$SAPP/Contents/Frameworks/"*.dylib | grep -E '^\s' | grep -vE '@rpath/|/usr/lib/|/System/Library/'; then
+	die "the settings app still links to the libraries listed above"
+fi
+
+log "Done: $APP and $SAPP"
+lipo -info "$BIN" "$SBIN"
