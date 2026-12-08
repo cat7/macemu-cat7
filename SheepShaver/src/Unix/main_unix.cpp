@@ -138,7 +138,7 @@
 #include "utils_macosx.h"
 #endif
 
-#if defined(__APPLE__) && defined(HAVE_LIBUSB)
+#if defined(__APPLE__) && (defined(HAVE_LIBUSB) || defined(HAVE_VMNET))
 #include <vector>
 #include "usb_elevate_macosx.h"
 #endif
@@ -815,7 +815,7 @@ int main(int argc, char **argv)
 	bool memory_mapped_from_zero, ram_rom_areas_contiguous;
 	const char *vmdir = NULL;
 
-#if defined(__APPLE__) && defined(HAVE_LIBUSB)
+#if defined(__APPLE__) && (defined(HAVE_LIBUSB) || defined(HAVE_VMNET))
 	// Started as sudo's password prompt (see usb_elevate_macosx.mm)?
 	USBAskpassMainIfRequested();
 #endif
@@ -824,7 +824,7 @@ int main(int argc, char **argv)
 	RAMBase = 0;
 	tzset();
 
-#if defined(__APPLE__) && defined(HAVE_LIBUSB)
+#if defined(__APPLE__) && (defined(HAVE_LIBUSB) || defined(HAVE_VMNET))
 	// The arguments as given, for a restart as root (PrefsInit() takes some out)
 	std::vector<std::string> original_args(argv, argv + argc);
 #endif
@@ -946,7 +946,7 @@ int main(int argc, char **argv)
 	// Read preferences
 	PrefsInit(vmdir, argc, argv);
 
-#if defined(__APPLE__) && defined(HAVE_LIBUSB)
+#if defined(__APPLE__) && (defined(HAVE_LIBUSB) || defined(HAVE_VMNET))
 	// USB passthrough: macOS hands devices with a macOS driver only to root
 	if (USBRelaunchAsRootIfNeeded(original_args)) {
 		PrefsExit();

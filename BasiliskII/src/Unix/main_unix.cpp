@@ -99,6 +99,11 @@ using std::string;
 #include "vm_alloc.h"
 #include "sigsegv.h"
 #include "rpc.h"
+#if defined(__APPLE__) && defined(HAVE_VMNET)
+#include <string>
+#include <vector>
+#include "usb_elevate_macosx.h"
+#endif
 
 #if USE_JIT
 #ifdef UPDATE_UAE
@@ -456,6 +461,13 @@ int main(int argc, char **argv)
 	const char *vmdir = NULL;
 	char str[256];
 
+#if defined(__APPLE__) && defined(HAVE_VMNET)
+	// Started as sudo's password prompt (see usb_elevate_macosx.mm)?
+	USBAskpassMainIfRequested();
+	// The arguments as given, for a restart as root (PrefsInit() takes some out)
+	std::vector<std::string> original_args(argv, argv + argc);
+#endif
+
 	// Initialize variables
 	RAMBaseHost = NULL;
 	ROMBaseHost = NULL;
@@ -574,6 +586,23 @@ int main(int argc, char **argv)
 
 	// Read preferences
 	PrefsInit(vmdir, argc, argv);
+
+#if defined(__APPLE__) && defined(HAVE_VMNET)
+	// vmnet networking ("ether vmnet...") only works as root: restart through sudo
+	if (USBRelaunchAsRootIfNeeded(original_args)) {
+		PrefsExit();
+		return 0;
+	}
+	{
+		extern std::string UserPrefsPath;
+		const char *home = getenv("HOME");
+		std::string h = home ? home : "";
+		std::vector<std::string> files;
+		files.push_back(vmdir ? std::string(vmdir) + "/prefs" : !UserPrefsPath.empty() ? UserPrefsPath : h + "/.basilisk_ii_prefs");
+		files.push_back(vmdir ? std::string(vmdir) + "/xpram" : h + "/.basilisk_ii_xpram");
+		USBElevatedOwnFiles(files);
+	}
+#endif
 	// Only use nogui preference if not passed as command line argument
 	if (use_gui == -1)
 		use_gui = !PrefsFindBool("nogui");
