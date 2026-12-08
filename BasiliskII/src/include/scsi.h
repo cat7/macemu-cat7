@@ -31,6 +31,11 @@ extern int16 SCSIComplete(uint32 timeout, uint32 message, uint32 stat);
 extern uint16 SCSIStat(void);
 extern int16 SCSIMgrBusy(void);
 
+// Before each call: called from ROM code? When starting up from a SCSI
+// device (startup_id, -1: none), the other image CD-ROM drives don't answer
+// the ROM (the 68k ROM's driver scan)
+extern void SCSISetCaller(bool in_rom, int startup_id);
+
 // System specific and internal functions/data
 extern void SCSIInit(void);
 extern void SCSIExit(void);

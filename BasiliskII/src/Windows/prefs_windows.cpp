@@ -27,6 +27,7 @@
 typedef std::basic_string<TCHAR> tstring;
 
 #include "prefs.h"
+#include "util_windows.h"
 
 
 // Platform-specific preferences items
@@ -110,6 +111,11 @@ void SavePrefs(void)
 		SavePrefsToStream(f);
 		fclose(f);
 	}
+}
+
+void SavePrefsItem(const char *name)
+{
+	UpdatePrefsFileItem(to_string(prefs_path.c_str()).c_str(), name);
 }
 
 

@@ -782,16 +782,9 @@ static void cb_remove_volume(...)
 }
 
 // "Boot From" selected
-#ifdef SHEEPSHAVER
 static void mn_boot_any(...) {PrefsReplaceInt32("bootdriver", 0); PrefsReplaceInt32("bootscsi", -1);}
 static void mn_boot_cdrom(...) {PrefsReplaceInt32("bootdriver", CDROMRefNum); PrefsReplaceInt32("bootscsi", -1);}
-#else
-static void mn_boot_any(...) {PrefsReplaceInt32("bootdriver", 0);}
-static void mn_boot_cdrom(...) {PrefsReplaceInt32("bootdriver", CDROMRefNum);}
-#endif
-#ifdef SHEEPSHAVER
 static void mn_boot_scsi(GtkWidget *item, gpointer id) {PrefsReplaceInt32("bootdriver", 0); PrefsReplaceInt32("bootscsi", GPOINTER_TO_INT(id));}
-#endif
 
 // "Enable external file system" button toggled
 static void tb_enableextfs(GtkWidget *widget)
@@ -848,7 +841,6 @@ static void init_volume_model() {
 		);
 }
 
-#ifdef SHEEPSHAVER
 // SCSI ID for a volume on the SCSI bus: by default the first hard disk
 // gets ID 0 and the first CD-ROM ID 3, the others the next free ID
 static int free_scsi_id(GtkTreeIter *self, bool cdrom)
@@ -879,7 +871,6 @@ static int free_scsi_id(GtkTreeIter *self, bool cdrom)
 			return (start + i) % 7;
 	return -1;
 }
-#endif
 
 static void toggle_cdrom_val(GtkTreeIter *row) {
 	gboolean cdrom;
@@ -892,13 +883,11 @@ static void toggle_cdrom_val(GtkTreeIter *row) {
 	gtk_list_store_set(volume_list_model, row,
 		VOLUME_LIST_CDROM, cdrom,
 		-1);
-#ifdef SHEEPSHAVER
 	// With SCSI ticked too: a SCSI CD-ROM drive, which gets a CD-ROM ID
 	gboolean scsi;
 	gtk_tree_model_get(GTK_TREE_MODEL(volume_list_model), row, VOLUME_LIST_SCSI, &scsi, -1);
 	if (scsi)
 		gtk_list_store_set(volume_list_model, row, VOLUME_LIST_SCSI_ID, free_scsi_id(row, cdrom), -1);
-#endif
 }
 
 // Read settings from widgets and set preferences
@@ -908,12 +897,10 @@ static void read_volumes_settings(void)
 		PrefsRemoveItem("disk");
 	while (PrefsFindString("cdrom"))
 		PrefsRemoveItem("cdrom");	
-#ifdef SHEEPSHAVER
 	while (PrefsFindString("scsidisk"))
 		PrefsRemoveItem("scsidisk");
 	while (PrefsFindString("scsicdrom"))
 		PrefsRemoveItem("scsicdrom");
-#endif
 
 	GtkTreeModel * m = GTK_TREE_MODEL(volume_list_model);
 
@@ -928,7 +915,6 @@ static void read_volumes_settings(void)
 			//D(bug("handling %d: %s\n", g_value_get_boolean(&is_cdrom), g_value_get_string(&filename)));
 
 			const char * pref_name = g_value_get_boolean(&is_cdrom) ? "cdrom": "disk";
-#ifdef SHEEPSHAVER
 			gboolean scsi;
 			gint scsi_id;
 			gtk_tree_model_get(m, &row, VOLUME_LIST_SCSI, &scsi, VOLUME_LIST_SCSI_ID, &scsi_id, -1);
@@ -941,7 +927,6 @@ static void read_volumes_settings(void)
 				} else
 					PrefsAddString(pref_name, g_value_get_string(&filename));
 			} else
-#endif
 			PrefsAddString(pref_name, g_value_get_string(&filename));
 
 			g_value_unset(&filename);
@@ -1054,7 +1039,6 @@ static void cb_cdrom (GtkCellRendererToggle *cell, char *path_str, gpointer data
 	gtk_tree_path_free (path);
 }
 
-#ifdef SHEEPSHAVER
 // SCSI checkbox changed
 static void cb_scsi(GtkCellRendererToggle *cell, char *path_str, gpointer data)
 {
@@ -1123,7 +1107,6 @@ static void add_scsi_volume_from_pref(const char *str, bool cdrom)
 	}
 	add_volume_entry_with_type(str, cdrom, true, id);
 }
-#endif
 
 static void cb_cdrom_add(...) {
 	const char *str = gtk_entry_get_text(GTK_ENTRY(GTK_COMBO(w_cdrom_drive)->entry));
@@ -1179,10 +1162,9 @@ static void create_volumes_pane(GtkWidget *top)
 	// connect tree column to model field
 	gtk_tree_view_column_add_attribute(column, renderer, "active", VOLUME_LIST_CDROM);
 
-#ifdef SHEEPSHAVER
 	// "SCSI": the image is a whole disk on the emulated SCSI bus, which
-	// Drive Setup can initialize, or with CD-ROM ticked too, a CD image in
-	// a SCSI CD-ROM drive (New World ROM only)
+	// Drive Setup or HD SC Setup can initialize, or with CD-ROM ticked too, a CD image in
+	// a SCSI CD-ROM drive
 	column = gtk_tree_view_column_new();
 	gtk_tree_view_column_set_title(column, "SCSI");
 	gtk_tree_view_append_column(GTK_TREE_VIEW(volume_list), column);
@@ -1213,7 +1195,6 @@ static void create_volumes_pane(GtkWidget *top)
 		gtk_tree_view_column_pack_start(column, renderer, TRUE);
 		gtk_tree_view_column_set_cell_data_func(column, renderer, scsi_id_cell_data, NULL, NULL);
 	}
-#endif
 
 	column = gtk_tree_view_column_new();
 	gtk_tree_view_column_set_title(column, GetString(STR_VOL_HEADING_SIZE));
@@ -1245,7 +1226,6 @@ static void create_volumes_pane(GtkWidget *top)
 			index++;
 		}
 	}
-#ifdef SHEEPSHAVER
 	const char * scsi_types[] = {"scsidisk", "scsicdrom", NULL};
 	for (const char ** type = scsi_types; *type != NULL; type++) {
 		index = 0;
@@ -1268,7 +1248,6 @@ static void create_volumes_pane(GtkWidget *top)
 			} while (gtk_tree_model_iter_next(m, &row));
 		}
 	}
-#endif
 	gtk_container_add(GTK_CONTAINER(scroll), volume_list);
 	gtk_box_pack_start(GTK_BOX(box), scroll, TRUE, TRUE, 0);
 
@@ -1293,7 +1272,6 @@ static void create_volumes_pane(GtkWidget *top)
 		case CDROMRefNum: active = 1; break;
 	}
 	menu = make_option_menu(box, STR_BOOTDRIVER_CTRL, options, active);
-#ifdef SHEEPSHAVER
 	// Then the SCSI IDs: start up from that SCSI disk or CD-ROM first
 	for (int i = 0; i < 7; i++) {
 		char label[16];
@@ -1306,7 +1284,6 @@ static void create_volumes_pane(GtkWidget *top)
 		gtk_menu_set_active(GTK_MENU(menu), active);
 		gtk_option_menu_set_history(GTK_OPTION_MENU(gtk_menu_get_attach_widget(GTK_MENU(menu))), active);
 	}
-#endif
 
 	make_checkbox(box, STR_NOCDROM_CTRL, "nocdrom", GTK_SIGNAL_FUNC(tb_nocdrom));
 
