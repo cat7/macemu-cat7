@@ -95,10 +95,14 @@ static int cmd_lun;
 // that copy then takes on the disks too (Apple's drivers are shared), so no
 // driver is installed for the disk's ID and the startup device in PRAM (a
 // driver reference number) isn't found. So when the Mac is to start up from
-// another SCSI device ("bootscsi"), image CD-ROM drives don't answer the ROM;
-// the CD driver (Apple CD-ROM extension) mounts them later.
+// another SCSI device ("bootscsi"), image CD-ROM drives don't answer the ROM.
+// Nor do they answer anyone until the System file of the startup volume is
+// open: a driver the ROM loaded (from the startup CD) takes on the other CDs
+// too, and then the Mac doesn't start up from any of them. The CD driver
+// (Apple CD-ROM extension) mounts them later.
 static bool caller_in_rom;				// Current call comes from ROM code
 static int boot_id = -1;				// "bootscsi" device
+static bool system_open = false;		// The startup volume's System file is open
 
 
 /*
@@ -191,6 +195,11 @@ void SCSISetCaller(bool in_rom, int startup_id)
 	boot_id = startup_id;
 }
 
+void SCSISetSystemOpen(bool open)
+{
+	system_open = open;
+}
+
 
 /*
  *  Reset SCSI bus
@@ -244,7 +253,7 @@ int16 SCSISelect(int id)
 	// Target present?
 	target_id = id;
 	image_target = ScsiTargetPresent(target_id);
-	if (image_target && caller_in_rom && boot_id >= 0 && target_id != boot_id && ScsiTargetIsCDROM(target_id))
+	if (image_target && (caller_in_rom || !system_open) && boot_id >= 0 && target_id != boot_id && ScsiTargetIsCDROM(target_id))
 		image_target = false;
 	bool present = image_target || scsi_is_target_present(target_id);
 	if (!present) {

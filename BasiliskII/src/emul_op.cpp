@@ -89,6 +89,7 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 			D(bug("*** RESET ***\n"));
 			tick_inhibit = true;
 			CDROMRemount(); // for System 7.x
+			SCSISetSystemOpen(false);
 			TimerReset();
 			EtherReset();
 			AudioReset();

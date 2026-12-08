@@ -35,6 +35,7 @@ extern int16 SCSIMgrBusy(void);
 // device (startup_id, -1: none), the other image CD-ROM drives don't answer
 // the ROM (the 68k ROM's driver scan)
 extern void SCSISetCaller(bool in_rom, int startup_id);
+extern void SCSISetSystemOpen(bool open);
 
 // System specific and internal functions/data
 extern void SCSIInit(void);
