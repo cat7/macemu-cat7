@@ -819,14 +819,26 @@ static void floppy_pane(void)
 		ImGui::TableSetupColumn("Location", ImGuiTableColumnFlags_WidthStretch);
 		ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableHeadersRow();
+		// Drag a row to reorder: the first floppy is in drive 1, the one the
+		// Mac starts up from. Rows are identified by path (no duplicates), so
+		// the dragged row stays active while it moves.
+		int swap_a = -1, swap_b = -1;
 		for (int i = 0; i < (int)floppies.size(); i++) {
-			ImGui::PushID(i);
+			ImGui::PushID(floppies[i].c_str());
 			ImGui::TableNextRow();
 			ImGui::TableNextColumn();
 			float w = ImGui::GetContentRegionAvail().x;
 			ImVec2 pos = ImGui::GetCursorPos();
 			if (list_row("##row", selected_floppy == i))
 				selected_floppy = i;
+			if (ImGui::IsItemActive() && !ImGui::IsItemHovered()) {
+				int next = i + (ImGui::GetMouseDragDelta(0).y < 0 ? -1 : 1);
+				if (next >= 0 && next < (int)floppies.size()) {
+					swap_a = i;
+					swap_b = next;
+					ImGui::ResetMouseDragDelta();
+				}
+			}
 			ImGui::SetCursorPos(ImVec2(pos.x, pos.y + ImGui::GetStyle().FramePadding.y));
 			path_text(floppies[i], w);
 			ImGui::TableNextColumn();
@@ -835,6 +847,19 @@ static void floppy_pane(void)
 			ImGui::PopID();
 		}
 		ImGui::EndTable();
+		// Hint in the free space at the bottom of the list
+		{
+			const char *hint = "Drag rows to reorder; the Mac starts up from the first floppy.";
+			ImVec2 max = ImGui::GetItemRectMax(), min = ImGui::GetItemRectMin();
+			float rows_h = ImGui::GetFrameHeightWithSpacing() * (floppies.size() + 2);
+			if (max.y - min.y > rows_h)
+				ImGui::GetWindowDrawList()->AddText(ImVec2(min.x + ImGui::GetStyle().FramePadding.x, max.y - ui_em() - ImGui::GetStyle().FramePadding.y * 2),
+					ImGui::GetColorU32(ImGuiCol_TextDisabled), hint);
+		}
+		if (swap_a >= 0) {
+			std::swap(floppies[swap_a], floppies[swap_b]);
+			selected_floppy = swap_b;
+		}
 	}
 	static const char *buttons[] = {"Add...", "Remove"};
 	bool have_sel = selected_floppy >= 0 && selected_floppy < (int)floppies.size();
