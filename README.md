@@ -23,8 +23,8 @@ Builds of this fork, 8 December 2026. Each zip includes the emulator and its set
 
 | Platform | Download | Notes |
 |---|---|---|
-| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal apps (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-08/SheepShaver-USB-Audio-in-Rave-ExtFS-Midi-91-92-universal_08-12-2026.zip) | Not notarized: see [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
-| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-08/SheepShaver-USB-Audio-in-Rave-ExtFS-Midi-91-92_08-12-2026.zip) | JIT. Includes `winusb-switch.exe` for USB pass-through. |
+| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal apps (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-08/SheepShaver-macOS-universal_08-12-2026.zip) | Not notarized: see [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
+| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-08/SheepShaver-Windows_08-12-2026.zip) | JIT. Includes `winusb-switch.exe` for USB pass-through. |
 | Linux | build from source | See [Linux build test](#linux-build-test). |
 
 Both SheepShaver zips include `SheepShaver-USB-RAVE-Utilities.iso`, a CD image with the SheepShaver RAVE extension and USB Adapter Card Support 1.4.6, which USB pass-through needs.
