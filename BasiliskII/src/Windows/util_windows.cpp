@@ -401,7 +401,9 @@ const TCHAR *ether_guid_to_name(const TCHAR *guid)
 
 #define ADAPTER_KEY TEXT("SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}")
 
-const _TCHAR * tap_component_ids[] = { TEXT("root\\tap0801"), TEXT("root\\tap0901"), 0 };
+// TAP-Windows driver IDs (OpenVPN's tap-windows 8.x/9.x, the Access Server
+// variant); installed by hand they get a "root\\" prefix
+const _TCHAR * tap_component_ids[] = { TEXT("tap0801"), TEXT("tap0901"), TEXT("tapoas"), 0 };
 
 const TCHAR *ether_tap_devices(void)
 {
@@ -478,7 +480,10 @@ const TCHAR *ether_tap_devices(void)
 				if (status == ERROR_SUCCESS && data_type == REG_SZ) {
 					const _TCHAR * * cur_tap_component_id;
 					for (cur_tap_component_id = tap_component_ids; *cur_tap_component_id != NULL; cur_tap_component_id++) {
-						if (!_tcscmp(component_id, *cur_tap_component_id)) {
+						const TCHAR *id = component_id;
+						if (_tcsnicmp(id, TEXT("root\\"), 5) == 0)
+							id += 5;
+						if (!_tcsicmp(id, *cur_tap_component_id)) {
 							devices.push_back(net_cfg_instance_id);
 							break;
 						}
