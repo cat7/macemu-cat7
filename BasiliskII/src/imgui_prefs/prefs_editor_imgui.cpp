@@ -32,6 +32,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
 #else
 #include <dirent.h>
 #include <spawn.h>
@@ -50,12 +51,21 @@ extern char **environ;
 #include "imgui_impl_sdlrenderer3.h"
 
 #include "prefs.h"
+#if defined(SHEEPSHAVER) && defined(__APPLE__)
+#include "usb_list.h"
+#endif
 #ifdef _WIN32
 #include <tchar.h>
 #include "util_windows.h"
 #endif
 
+#ifdef SHEEPSHAVER
+#define PROGRAM_NAME "SheepShaver"
+#define EMULATOR_FILE "SheepShaver"		// SheepShaver.exe, SheepShaver.app
+#else
 #define PROGRAM_NAME "Basilisk II"
+#define EMULATOR_FILE "BasiliskII"
+#endif
 
 #if defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
 #define HAVE_JIT_PANE 1		// the 68k JIT compiler only exists for x86
@@ -64,6 +74,7 @@ extern char **environ;
 const int CDROM_REF_NUM = -62;		// RefNum of the CD-ROM driver ("bootdriver")
 
 static SDL_Window *window;
+static std::string program_dir(void);
 
 // Layout unit: widths, the label column and the control heights come from
 // this, not from the font, so the editor has the same size on every system
@@ -479,8 +490,13 @@ static int create_size_mb = 500;		// "Create..." size
 
 static std::string size_string(const std::string &path)
 {
+	if (path.compare(0, 5, "/dev/") == 0)
+		return "";		// a host drive (SheepShaver's /dev/poll/cdrom)
+	// A path without a folder: the emulator looks next to itself (SheepShaver
+	// on macOS: next to the app), so look there too
 	struct stat st;
-	if (stat(path.c_str(), &st) != 0)
+	if (stat(path.c_str(), &st) != 0 && (path.find_first_of("/\\") != std::string::npos
+		|| stat((program_dir() + "/" + path).c_str(), &st) != 0))
 		return "Not found";
 	if (S_ISDIR(st.st_mode))
 		return "";
@@ -1063,6 +1079,13 @@ static void display_pane(void)
 	pref_checkbox("Scale by whole numbers only", "scale_integer");
 	pref_checkbox("Sharp pixels (no smoothing)", "scale_nearest");
 
+	section("Acceleration", {"gfxaccel", "rave"});
+	pref_checkbox("QuickDraw acceleration", "gfxaccel");
+	pref_checkbox("3D acceleration (RAVE; needs SheepShaver RAVE in the Extensions folder)", "rave");
+	ImGui::BeginDisabled(known("rave") && !PrefsFindBool("rave"));
+	pref_checkbox("Draw 3D on the graphics card (else in software)", "ravegpu");
+	ImGui::EndDisabled();
+
 	section("Renderer", {"sdlrender", "sdl_vsync"});
 	static const StringChoice renderers[] = {
 		{"", "Automatic"},
@@ -1161,6 +1184,7 @@ static void input_pane(void)
 	pref_int("Lines per Step", "mousewheellines", 1, 100);
 	ImGui::EndDisabled();
 	pref_checkbox("Capture the mouse at startup", "init_grab");
+	pref_checkbox("Hardware mouse cursor", "hardcursor");
 }
 
 
@@ -1392,6 +1416,8 @@ static void network_pane(void)
 	serial_port("Printer Port", "serialb", 1);
 
 	section("Network", {"ether"});
+	pref_checkbox("Disable networking", "nonet");
+	ImGui::BeginDisabled(PrefsFindBool("nonet"));
 	if (known("ether")) {
 		static std::vector<NetInterface> ifaces = net_interfaces();
 		std::string ether = pref_string("ether");
@@ -1429,6 +1455,8 @@ static void network_pane(void)
 		pref_multi_list("Host DNS Domains", "host_domain", "e.g. example.local");
 	}
 
+	ImGui::EndDisabled();
+
 	section("UDP Tunnel", {"udptunnel"});
 	pref_checkbox("Tunnel network packets over UDP", "udptunnel");
 	ImGui::BeginDisabled(!PrefsFindBool("udptunnel"));
@@ -1450,7 +1478,7 @@ static void system_pane(void)
 	};
 	pref_int_combo("Model", "modelid", models, IM_ARRAYSIZE(models));
 
-	{
+	if (known("cpu")) {
 		static const struct { int cpu; bool fpu; const char *name; } cpus[] = {
 			{2, false, "68020"}, {2, true, "68020 with FPU"},
 			{3, false, "68030"}, {3, true, "68030 with FPU"},
@@ -1475,7 +1503,11 @@ static void system_pane(void)
 	}
 
 	{
+#ifdef SHEEPSHAVER
+		static const int ram_sizes[] = {16, 32, 64, 128, 256, 512, 1024};
+#else
 		static const int ram_sizes[] = {2, 4, 8, 16, 32, 64, 128, 256, 512, 1024};
+#endif
 		int ram_mb = PrefsFindInt32("ramsize") >> 20;
 		char cur[16];
 		snprintf(cur, sizeof(cur), "%d MB", ram_mb);
@@ -1492,6 +1524,8 @@ static void system_pane(void)
 		}
 	}
 	pref_path("ROM File", "rom");
+	pref_int("CPU Clock", "cpuclock", 0, 10000, "MHz (0 = automatic)");
+	pref_checkbox("Run 68k code with the DR emulator from the Mac OS ROM", "jit68k");
 
 	section("Clock", {"yearofs", "dayofs"});
 	pref_int("Year Offset", "yearofs", -100, 100, "years");
@@ -1501,10 +1535,335 @@ static void system_pane(void)
 	pref_checkbox("Sleep when the Mac is idle", "idlewait");
 	pref_checkbox("Convert clipboard contents", "noclipconversion", true);
 	pref_checkbox("Ignore illegal memory accesses", "ignoresegv");
+	pref_checkbox("Ignore illegal instructions", "ignoreillegal");
 	pref_int("Slow Down", "delay", 0, 100000, "microseconds per 64K instructions");
 	pref_path("PRAM File", "xpram");
 
 }
+
+
+/*
+ *  "USB" pane (SheepShaver): host USB devices to pass through to Mac OS
+ *  ("usbuim", "usbdevice" prefs)
+ *
+ *  Windows: the list comes from winusb-switch.exe (next to SheepShaver.exe),
+ *  which also moves the chosen devices to WinUSB, the driver libusb needs,
+ *  when SheepShaver is started, and back on request; it runs elevated for
+ *  that. macOS: the list comes from ioreg (usb_list_macosx.mm); SheepShaver
+ *  itself takes the devices when it runs as root.
+ */
+
+#ifdef SHEEPSHAVER
+
+struct UsbRow {
+	std::string id;			// VVVV:PPPP
+	std::string name;
+	std::string state;		// its host driver, or why it can't be passed through
+	bool can;				// can be passed through
+	bool present;			// plugged in
+	bool winusb;			// Windows: on WinUSB now
+	bool ours;				// Windows: put on WinUSB by winusb-switch
+};
+
+static std::vector<UsbRow> usb_rows;
+static bool usb_loaded = false;
+static int usb_selected = -1;
+
+static bool usb_pref_has(const std::string &id)
+{
+	const char *str;
+	for (int i = 0; (str = PrefsFindString("usbdevice", i)) != NULL; i++)
+		if (SDL_strcasecmp(str, id.c_str()) == 0)
+			return true;
+	return false;
+}
+
+static void usb_set_pref(const std::string &id, bool pass)
+{
+	const char *str;
+	for (int i = 0; (str = PrefsFindString("usbdevice", i)) != NULL; )
+		if (SDL_strcasecmp(str, id.c_str()) == 0)
+			PrefsRemoveItem("usbdevice", i);
+		else
+			i++;
+	if (pass)
+		PrefsAddString("usbdevice", id.c_str());
+}
+
+#ifdef _WIN32
+static std::string usb_helper_path(void)
+{
+	std::string s = program_dir() + "\\winusb-switch.exe";
+	return GetFileAttributesA(s.c_str()) == INVALID_FILE_ATTRIBUTES ? "" : s;
+}
+
+// Value of "key" in one line of winusb-switch's JSON output
+static std::string json_value(const std::string &line, const char *key)
+{
+	std::string k = std::string("\"") + key + "\":";
+	size_t p = line.find(k);
+	if (p == std::string::npos)
+		return "";
+	p += k.size();
+	std::string v;
+	if (p < line.size() && line[p] == '"') {
+		for (p++; p < line.size() && line[p] != '"'; p++) {
+			if (line[p] == '\\' && p + 1 < line.size())
+				p++;
+			v += line[p];
+		}
+	} else {
+		while (p < line.size() && line[p] != ',' && line[p] != '}')
+			v += line[p++];
+	}
+	return v;
+}
+
+// Run the helper without a window and collect its output lines
+static bool usb_run_list(std::vector<std::string> &lines)
+{
+	std::string helper = usb_helper_path();
+	if (helper.empty())
+		return false;
+	SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
+	HANDLE rd, wr;
+	if (!CreatePipe(&rd, &wr, &sa, 0))
+		return false;
+	SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+	STARTUPINFOA si;
+	ZeroMemory(&si, sizeof(si));
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESTDHANDLES;
+	si.hStdOutput = wr;
+	si.hStdError = wr;
+	PROCESS_INFORMATION pi;
+	std::string cmd = "\"" + helper + "\" list";
+	BOOL ok = CreateProcessA(NULL, &cmd[0], NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+	CloseHandle(wr);
+	if (!ok) {
+		CloseHandle(rd);
+		return false;
+	}
+	std::string out;
+	char buf[4096];
+	DWORD got;
+	while (ReadFile(rd, buf, sizeof(buf), &got, NULL) && got)
+		out.append(buf, got);
+	CloseHandle(rd);
+	WaitForSingleObject(pi.hProcess, 10000);
+	CloseHandle(pi.hProcess);
+	CloseHandle(pi.hThread);
+	size_t start = 0, end;
+	while ((end = out.find('\n', start)) != std::string::npos) {
+		lines.push_back(out.substr(start, end - start));
+		start = end + 1;
+	}
+	return true;
+}
+
+// Run winusb-switch elevated (one administrator prompt) with the given
+// commands, e.g. "bind 26bd:9917", and wait for it
+static void usb_run_elevated(const std::vector<std::string> &cmds)
+{
+	std::string helper = usb_helper_path();
+	if (helper.empty() || cmds.empty())
+		return;
+	std::string params = "/s /c \"";
+	for (size_t i = 0; i < cmds.size(); i++)
+		params += (i ? " & \"" : "\"") + helper + "\" " + cmds[i];
+	params += "\"";
+	SHELLEXECUTEINFOA sei;
+	ZeroMemory(&sei, sizeof(sei));
+	sei.cbSize = sizeof(sei);
+	sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+	sei.lpVerb = "runas";
+	sei.lpFile = "cmd.exe";
+	sei.lpParameters = params.c_str();
+	sei.nShow = SW_HIDE;
+	if (ShellExecuteExA(&sei) && sei.hProcess) {
+		WaitForSingleObject(sei.hProcess, 120000);
+		CloseHandle(sei.hProcess);
+	}
+}
+#endif
+
+// The host's USB devices, plus chosen devices that are not plugged in
+static void usb_refresh(void)
+{
+	usb_rows.clear();
+	usb_selected = -1;
+#if defined(_WIN32)
+	std::vector<std::string> lines;
+	usb_run_list(lines);
+	for (auto &line : lines) {
+		std::string id = json_value(line, "id");
+		std::string refuse = json_value(line, "refuse");
+		if (id.empty() || refuse == "hub")
+			continue;
+		bool dup = false;
+		for (auto &r : usb_rows)
+			dup |= r.id == id;
+		if (dup)
+			continue;
+		UsbRow r;
+		r.id = id;
+		r.name = json_value(line, "product");
+		if (r.name.empty())
+			r.name = json_value(line, "description");
+		r.winusb = json_value(line, "winusb") == "true";
+		r.ours = json_value(line, "provider") == "winusb-switch";
+		r.can = r.winusb || refuse.empty() || refuse == "in use";
+		r.state = r.winusb ? "WinUSB (ready)" : json_value(line, "service");
+		if (!refuse.empty() && !r.winusb)
+			r.state += " (" + refuse + ")";
+		r.present = true;
+		usb_rows.push_back(r);
+	}
+#elif defined(__APPLE__)
+	for (auto &d : usb_host_devices())
+		usb_rows.push_back({d.id, d.name.empty() ? "(no name)" : d.name, d.reason, d.reason.empty(), true, false, false});
+#endif
+	const char *str;
+	for (int i = 0; (str = PrefsFindString("usbdevice", i)) != NULL; i++) {
+		bool listed = false;
+		for (auto &r : usb_rows)
+			listed |= SDL_strcasecmp(r.id.c_str(), str) == 0;
+		if (!listed)
+			usb_rows.push_back({str, "(not plugged in)", "", true, false, false, false});
+	}
+	usb_loaded = true;
+}
+
+#ifdef _WIN32
+// Start: move the ticked devices that are not on WinUSB yet to WinUSB, and
+// report the ones Windows keeps (e.g. a USB disk still in use)
+static void usb_bind_on_start(void)
+{
+	if (!known("usbuim") || !PrefsFindBool("usbuim"))
+		return;
+	if (!usb_loaded)
+		usb_refresh();
+	std::vector<std::string> cmds;
+	for (auto &r : usb_rows)
+		if (usb_pref_has(r.id) && r.present && !r.winusb)
+			cmds.push_back("bind " + r.id);
+	if (cmds.empty())
+		return;
+	usb_run_elevated(cmds);
+	std::vector<std::string> lines;
+	usb_run_list(lines);
+	std::string failed;
+	for (auto &c : cmds) {
+		std::string id = c.substr(5), why = "not changed";
+		for (auto &line : lines) {
+			if (json_value(line, "id") != id)
+				continue;
+			if (json_value(line, "winusb") == "true") {
+				why.clear();
+				break;
+			}
+			std::string r = json_value(line, "refuse");
+			why = r.empty() ? "still on " + json_value(line, "service") : r;
+		}
+		if (!why.empty())
+			failed += "\n" + id + ": " + why;
+	}
+	if (!failed.empty()) {
+		std::string msg = "These USB devices could not be moved to WinUSB and will not be passed through:\n"
+			+ failed + "\n\nA USB disk must be ejected in Windows first.";
+		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, PROGRAM_NAME, msg.c_str(), window);
+	}
+}
+#endif
+
+static void usb_pane(void)
+{
+	if (!usb_loaded)
+		usb_refresh();
+	section("USB Passthrough");
+	pref_checkbox("Pass USB devices through to Mac OS (experimental)", "usbuim");
+	ImGui::PushTextWrapPos(0);
+#if defined(_WIN32)
+	if (usb_helper_path().empty())
+		ImGui::TextDisabled("winusb-switch.exe was not found next to this program, so no devices are listed.");
+	else
+		ImGui::TextDisabled("Needs USB 1.4 or later in Mac OS. Ticked devices are moved to the WinUSB driver when SheepShaver starts "
+			"(Windows asks for permission); \"Give back to Windows\" returns the selected one.");
+#else
+	ImGui::TextDisabled("Needs USB 1.4 or later in Mac OS. Ticked devices are taken from macOS while SheepShaver runs "
+		"(it asks for an administrator password) and given back when it quits. Keyboards, mice, mounted disks "
+		"and HID-only devices can't be passed through.");
+#endif
+	ImGui::PopTextWrapPos();
+
+	ImGui::BeginDisabled(!PrefsFindBool("usbuim"));
+	const float buttons_h = ImGui::GetFrameHeightWithSpacing();
+	ImGuiTableFlags flags = ImGuiTableFlags_BordersOuter | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY;
+	if (ImGui::BeginTable("usb", 4, flags, ImVec2(0, ImGui::GetContentRegionAvail().y - buttons_h))) {
+		ImGui::TableSetupScrollFreeze(0, 1);
+		ImGui::TableSetupColumn("Pass", ImGuiTableColumnFlags_WidthFixed);
+		ImGui::TableSetupColumn("Device", ImGuiTableColumnFlags_WidthStretch);
+		ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed);
+		ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthFixed);
+		ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+		for (int c = 0; c < 4; c++) {
+			ImGui::TableSetColumnIndex(c);
+			const char *name = ImGui::TableGetColumnName(c);
+			if (c == 0)
+				center_in_cell(ImGui::CalcTextSize(name).x);
+			ImGui::TableHeader(name);
+		}
+		for (int i = 0; i < (int)usb_rows.size(); i++) {
+			UsbRow &r = usb_rows[i];
+			ImGui::PushID(i);
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImVec2 pos = ImGui::GetCursorPos();
+			if (list_row("##row", usb_selected == i))
+				usb_selected = i;
+			ImGui::SetCursorPos(pos);
+			ImGui::BeginDisabled(!r.can);
+			bool pass = r.can && usb_pref_has(r.id);
+			if (cell_checkbox("##pass", &pass))
+				usb_set_pref(r.id, pass);
+			ImGui::TableNextColumn();
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextUnformatted(r.name.c_str());
+			ImGui::TableNextColumn();
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextUnformatted(r.id.c_str());
+			ImGui::TableNextColumn();
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextUnformatted(r.state.c_str());
+			ImGui::EndDisabled();
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
+#ifdef _WIN32
+	static const char *buttons[] = {"Refresh", "Give back to Windows"};
+	bool ours = usb_selected >= 0 && usb_selected < (int)usb_rows.size() && usb_rows[usb_selected].ours;
+	switch (button_row(buttons, 2, ours ? -1 : 1)) {
+		case 0:
+			usb_refresh();
+			break;
+		case 1: {
+			std::string id = usb_rows[usb_selected].id;
+			usb_set_pref(id, false);
+			usb_run_elevated(std::vector<std::string>(1, "unbind " + id));
+			usb_refresh();
+			break;
+		}
+	}
+#else
+	static const char *buttons[] = {"Refresh"};
+	if (button_row(buttons, 1) == 0)
+		usb_refresh();
+#endif
+	ImGui::EndDisabled();
+}
+
+#endif // SHEEPSHAVER
 
 
 /*
@@ -1664,9 +2023,9 @@ static bool launch_emulator(std::string &error)
 {
 	std::string dir = program_dir();
 #if defined(_WIN32)
-	std::string exe = dir + "\\BasiliskII.exe";
+	std::string exe = dir + "\\" EMULATOR_FILE ".exe";
 	if (!file_exists(exe)) {
-		error = "BasiliskII.exe was not found in " + dir + ".";
+		error = EMULATOR_FILE ".exe was not found in " + dir + ".";
 		return false;
 	}
 	// The emulator reads BasiliskII_prefs from the current folder, like the
@@ -1677,7 +2036,7 @@ static bool launch_emulator(std::string &error)
 	STARTUPINFOA si = {sizeof(si)};
 	PROCESS_INFORMATION pi;
 	if (!CreateProcessA(NULL, &cmd[0], NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-		error = "BasiliskII.exe could not be started.";
+		error = EMULATOR_FILE ".exe could not be started.";
 		return false;
 	}
 	CloseHandle(pi.hThread);
@@ -1686,9 +2045,9 @@ static bool launch_emulator(std::string &error)
 #else
 	std::vector<std::string> args;
 #ifdef __APPLE__
-	std::string app = dir + "/BasiliskII.app";
+	std::string app = dir + "/" EMULATOR_FILE ".app";
 	if (!file_exists(app)) {
-		error = "BasiliskII.app was not found in " + dir + ".";
+		error = EMULATOR_FILE ".app was not found in " + dir + ".";
 		return false;
 	}
 	args = {"/usr/bin/open", "-n", app};
@@ -1698,7 +2057,7 @@ static bool launch_emulator(std::string &error)
 		args.push_back(config_path);
 	}
 #else
-	std::string exe = dir + "/BasiliskII";
+	std::string exe = dir + "/" EMULATOR_FILE;
 	args.push_back(file_exists(exe) ? exe : "BasiliskII");
 	if (!config_path.empty()) {
 		args.push_back("--config");
@@ -1711,7 +2070,7 @@ static bool launch_emulator(std::string &error)
 	argv.push_back(NULL);
 	pid_t pid;
 	if (posix_spawnp(&pid, argv[0], NULL, NULL, argv.data(), environ) != 0) {
-		error = std::string("BasiliskII could not be started.");
+		error = std::string(EMULATOR_FILE " could not be started.");
 		return false;
 	}
 	return true;
@@ -1791,6 +2150,9 @@ static EditorResult run_editor(void)
 				{"Keyboard & Mouse", input_pane},
 				{"Serial & Network", network_pane},
 				{"System", system_pane},
+#ifdef SHEEPSHAVER
+				{"USB", usb_pane},
+#endif
 #ifdef HAVE_JIT_PANE
 				{"JIT Compiler", jit_pane},
 #endif
@@ -1811,6 +2173,9 @@ static EditorResult run_editor(void)
 		switch (button_row(main_buttons, 3)) {
 			case 0: {
 				save_all();
+#if defined(SHEEPSHAVER) && defined(_WIN32)
+				usb_bind_on_start();
+#endif
 				std::string error;
 				if (launch_emulator(error)) {
 					result = ED_START;
@@ -1855,6 +2220,12 @@ void ErrorAlert(const char *text)
 {
 	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, PROGRAM_NAME, text, window);
 }
+
+#ifdef SHEEPSHAVER
+// Called by PrefsInit()/PrefsExit() in SheepShaver (prefs_macosx.mm etc.)
+void prefs_init(void) {}
+void prefs_exit(void) {}
+#endif
 
 // Serial port defaults (in the emulator from sys_*.cpp, which the editor
 // doesn't link); the emulator adds its own if the prefs have none
