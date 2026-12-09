@@ -39,11 +39,11 @@ CC = @CC@
 CXX = @CXX@
 CFLAGS = @CFLAGS@ $(SDL_CFLAGS)
 CXXFLAGS = @CXXFLAGS@ $(SDL_CFLAGS) $(LIBUSB_CFLAGS)
-CPPFLAGS = @CPPFLAGS@ -I../include -I. -I../slirp
+CPPFLAGS = @CPPFLAGS@ -I../include -I. -I../slirp -DHAVE_ZLIB
 DEFS = @DEFS@
 LDFLAGS = @LDFLAGS@ -Wl,-Bstatic
 #TODO remove pthread part of that if irrelevant
-LIBS = @LIBS@ -lws2_32 -lwsock32 -liphlpapi -lwinmm
+LIBS = @LIBS@ -lws2_32 -lwsock32 -liphlpapi -lwinmm -lwinspool -lz
 CPUSRCS = @CPUSRCS@
 EXTRASRCS = @EXTRASRCS@
 PERL = @PERL@
@@ -75,7 +75,7 @@ SRCS = ../main.cpp main_windows.cpp ../prefs.cpp ../prefs_items.cpp prefs_window
     ../gfxaccel.cpp ../video.cpp \
     ../SDL/video_sdl.cpp ../SDL/video_sdl2.cpp ../SDL/video_sdl3.cpp video_blit.cpp \
     ../audio.cpp ../SDL/audio_sdl.cpp ../SDL/audio_sdl3.cpp ../ether.cpp ether_windows.cpp \
-    ../thunks.cpp ../rave.cpp ../rave_soft.cpp ../rave_backend.cpp ../rave_sdlgpu.cpp ../serial.cpp serial_windows.cpp ../extfs.cpp extfs_windows.cpp \
+    ../thunks.cpp ../rave.cpp ../rave_soft.cpp ../rave_backend.cpp ../rave_sdlgpu.cpp ../serial.cpp serial_windows.cpp ../extfs.cpp extfs_windows.cpp ../print_host.cpp \
     about_window_windows.cpp ../user_strings.cpp user_strings_windows.cpp \
     ../dummy/prefs_editor_dummy.cpp clip_windows.cpp util_windows.cpp \
     vm_alloc.cpp sigsegv.cpp posix_emu.cpp SheepShaver.rc \

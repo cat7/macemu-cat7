@@ -29,6 +29,7 @@
 #include "sony.h"
 #include "disk.h"
 #include "cdrom.h"
+#include "print_host.h"
 #include "video.h"
 #include "extfs.h"
 #include "prefs.h"
@@ -410,6 +411,58 @@ static const uint8 disk_driver[] = {	// Generic disk driver
 	0x4e, 0x75							//  rts
 };
 
+// Host printer driver: ".VirtioPrint", as on classicvirtio's card, so its
+// "Host Printer" Chooser driver works unchanged. Control() csCode 128 goes
+// to print_host.cpp; nothing else is supported. It lives at sony_offset +
+// 0xe00 (0x300 holds the CheckLoad patch, 0xc00/0xd00 the scrap patches).
+static const uint8 print_driver[] = {
+	// Driver header
+	PrintDriverFlags >> 8, PrintDriverFlags & 0xff, 0, 0, 0, 0, 0, 0,
+	0x00, 0x20,							// Open() offset
+	0x00, 0x24,							// Prime() offset
+	0x00, 0x28,							// Control() offset
+	0x00, 0x34,							// Status() offset
+	0x00, 0x5a,							// Close() offset
+	0x0c, 0x2e, 0x56, 0x69, 0x72, 0x74, 0x69, 0x6f, 0x50, 0x72, 0x69, 0x6e, 0x74, 0x00,	// ".VirtioPrint"
+
+	// Open()
+	M68K_EMUL_OP_PRINT_OPEN >> 8, M68K_EMUL_OP_PRINT_OPEN & 0xff,
+	0x4e, 0x75,							//  rts
+
+	// Prime()
+	0x70, 0xed,							//  moveq	#readErr,d0
+	0x60, 0x0e,							//  bra		IOReturn
+
+	// Control()
+	M68K_EMUL_OP_PRINT_CONTROL >> 8, M68K_EMUL_OP_PRINT_CONTROL & 0xff,
+	0x0c, 0x68, 0x00, 0x01, 0x00, 0x1a,	//  cmp.w	#1,$1a(a0)
+	0x66, 0x04,							//  bne		IOReturn
+	0x4e, 0x75,							//  rts
+
+	// Status()
+	0x70, 0xee,							//  moveq	#statusErr,d0
+
+	// IOReturn
+	0x32, 0x28, 0x00, 0x06,				//  move.w	6(a0),d1
+	0x08, 0x01, 0x00, 0x09,				//  btst		#9,d1
+	0x67, 0x0c,							//  beq		1
+	0x4a, 0x40,							//  tst.w	d0
+	0x6f, 0x02,							//  ble		2
+	0x42, 0x40,							//  clr.w	d0
+	0x31, 0x40, 0x00, 0x10,				//2 move.w	d0,$10(a0)
+	0x4e, 0x75,							//  rts
+	0x4a, 0x40,							//1 tst.w	d0
+	0x6f, 0x04,							//  ble		3
+	0x42, 0x40,							//  clr.w	d0
+	0x4e, 0x75,							//  rts
+	0x2f, 0x38, 0x08, 0xfc,				//3 move.l	$8fc,-(sp)
+	0x4e, 0x75,							//  rts
+
+	// Close()
+	0x70, 0x00,							//  moveq	#0,d0
+	0x4e, 0x75							//  rts
+};
+
 static const uint8 cdrom_driver[] = {	// CD-ROM driver
 	// Driver header
 	CDROMDriverFlags >> 8, CDROMDriverFlags & 0xff, 0, 0, 0, 0, 0, 0,
@@ -755,6 +808,36 @@ void InstallDrivers(uint32 pb)
 		r.a[0] = pb;
 		Execute68kTrap(0xa000, &r);		// Open()
 	}
+
+	// Install the host printer driver in a free unit, from the top down
+	// (slot and SCSI drivers take the low ones)
+	if (PrintHostEnabled()) {
+		uint32 utable = ReadMacInt32(0x11c);
+		int count = ReadMacInt16(0x1d2);	// UnitNtryCnt
+		int unit = 0;
+		for (int u = count - 1; u >= 48; u--)
+			if (ReadMacInt32(utable + u * 4) == 0) {
+				unit = u;
+				break;
+			}
+		if (unit) {
+			r.a[0] = ROMBaseMac + sony_offset + 0xe00;
+			r.d[0] = (uint32)~unit;
+			Execute68kTrap(0xa43d, &r);		// DrvrInstallRsrvMem()
+			r.a[0] = ReadMacInt32(ReadMacInt32(0x11c) + unit * 4);
+			Execute68kTrap(0xa029, &r);		// HLock()
+			dce = ReadMacInt32(r.a[0]);
+			WriteMacInt32(dce + dCtlDriver, ROMBaseMac + sony_offset + 0xe00);
+			WriteMacInt16(dce + dCtlFlags, PrintDriverFlags);
+
+			// Open it (as the other drivers here; opening it later by name
+			// finds it open)
+			WriteMacInt32(pb + ioNamePtr, ROMBaseMac + sony_offset + 0xe12);
+			r.a[0] = pb;
+			Execute68kTrap(0xa000, &r);		// Open()
+			D(bug(" .VirtioPrint is unit %d, Open() %d\n", unit, (int16)ReadMacInt16(pb + ioResult)));
+		}
+	}
 }
 
 
@@ -904,6 +987,7 @@ static bool patch_rom_classic(void)
 	// Install .Disk and .AppleCD drivers
 	memcpy(ROMBaseHost + sony_offset + 0x100, disk_driver, sizeof(disk_driver));
 	memcpy(ROMBaseHost + sony_offset + 0x200, cdrom_driver, sizeof(cdrom_driver));
+	memcpy(ROMBaseHost + sony_offset + 0xe00, print_driver, sizeof(print_driver));
 
 	// Copy icons to ROM
 	SonyDiskIconAddr = ROMBaseMac + sony_offset + 0x400;
@@ -1544,6 +1628,7 @@ static bool patch_rom_32(void)
 	// Install .Disk and .AppleCD drivers
 	memcpy(ROMBaseHost + sony_offset + 0x100, disk_driver, sizeof(disk_driver));
 	memcpy(ROMBaseHost + sony_offset + 0x200, cdrom_driver, sizeof(cdrom_driver));
+	memcpy(ROMBaseHost + sony_offset + 0xe00, print_driver, sizeof(print_driver));
 
 	// Copy icons to ROM
 	SonyDiskIconAddr = ROMBaseMac + sony_offset + 0x400;

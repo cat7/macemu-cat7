@@ -56,7 +56,11 @@ extern char **environ;
 #endif
 #ifdef _WIN32
 #include <tchar.h>
+#include <winspool.h>
 #include "util_windows.h"
+#endif
+#ifdef HAVE_CUPS
+#include <cups/cups.h>
 #endif
 
 #ifdef SHEEPSHAVER
@@ -1435,10 +1439,106 @@ static void port_forwarding(void)
 		store_port_rules();
 }
 
+struct HostPrinter {
+	std::string name;	// "printer" value
+	std::string text;	// as shown
+};
+
+// The host's printers, the default one first
+static std::vector<HostPrinter> host_printers(void)
+{
+	std::vector<HostPrinter> list;
+#if defined(HAVE_CUPS)
+	cups_dest_t *dests = NULL;
+	int n = cupsGetDests2(CUPS_HTTP_DEFAULT, &dests);
+	for (int i = 0; i < n; i++) {
+		if (dests[i].instance)
+			continue;
+		const char *info = cupsGetOption("printer-info", dests[i].num_options, dests[i].options);
+		HostPrinter p = {dests[i].name, info && *info ? info : dests[i].name};
+		if (dests[i].is_default)
+			list.insert(list.begin(), p);
+		else
+			list.push_back(p);
+	}
+	cupsFreeDests(n, dests);
+#elif defined(_WIN32)
+	DWORD need = 0, count = 0;
+	EnumPrintersW(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, NULL, 4, NULL, 0, &need, &count);
+	if (need) {
+		std::vector<BYTE> buf(need);
+		if (EnumPrintersW(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, NULL, 4, &buf[0], need, &need, &count)) {
+			wchar_t def[512];
+			DWORD dn = 512;
+			if (!GetDefaultPrinterW(def, &dn))
+				def[0] = 0;
+			PRINTER_INFO_4W *pi = (PRINTER_INFO_4W *)&buf[0];
+			for (DWORD i = 0; i < count; i++) {
+				char name[512];
+				WideCharToMultiByte(CP_UTF8, 0, pi[i].pPrinterName, -1, name, sizeof(name), NULL, NULL);
+				HostPrinter p = {name, name};
+				if (wcscmp(pi[i].pPrinterName, def) == 0)
+					list.insert(list.begin(), p);
+				else
+					list.push_back(p);
+			}
+		}
+	}
+#endif
+	return list;
+}
+
+// "Host Printer": the Mac prints on a host printer, or into PDFs, through the
+// "Host Printer" printer driver (from Host Printer.img) chosen in the Chooser
+static void host_printer(void)
+{
+	if (!known("printer"))
+		return;
+	section("Host Printer", {"printer", "printdir"});
+	static std::vector<HostPrinter> printers = host_printers();
+	std::string cur = pref_string("printer");
+	std::string shown = cur;
+	if (cur.empty() || cur == "none")
+		shown = "Off";
+	else if (cur == "default")
+		shown = printers.empty() ? "Default printer" : "Default printer (" + printers[0].text + ")";
+	else if (cur == "pdf")
+		shown = "Save as PDF";
+	else
+		for (auto &p : printers)
+			if (p.name == cur)
+				shown = p.text;
+	label("Print on");
+	ImGui::SetNextItemWidth(ui_em() * 20);
+	if (ImGui::BeginCombo("##printer", shown.c_str())) {
+		if (ImGui::Selectable("Off", cur.empty() || cur == "none"))
+			PrefsRemoveItem("printer");
+#if defined(HAVE_CUPS) || defined(_WIN32)
+		if (ImGui::Selectable(printers.empty() ? "Default printer" : ("Default printer (" + printers[0].text + ")").c_str(), cur == "default"))
+			PrefsReplaceString("printer", "default");
+		for (auto &p : printers)
+			if (ImGui::Selectable((p.text + "##" + p.name).c_str(), cur == p.name))
+				PrefsReplaceString("printer", p.name.c_str());
+#endif
+		if (ImGui::Selectable("Save as PDF", cur == "pdf"))
+			PrefsReplaceString("printer", "pdf");
+		ImGui::EndCombo();
+	}
+	if (pref_string("printer") == "pdf")
+		pref_path("Folder", "printdir", true);
+	if (!cur.empty() && cur != "none") {
+		label("");
+		ImGui::PushTextWrapPos(0);
+		ImGui::TextDisabled("On the Mac, put \"Host Printer\" from Host Printer.img in the Extensions folder, then choose it in the Chooser.");
+		ImGui::PopTextWrapPos();
+	}
+}
+
 static void network_pane(void)
 {
 	serial_port("Modem Port", "seriala", 0);
 	serial_port("Printer Port", "serialb", 1);
+	host_printer();
 
 	section("Network", {"ether"});
 	pref_checkbox("Disable networking", "nonet");

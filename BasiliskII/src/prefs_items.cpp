@@ -48,6 +48,8 @@ prefs_desc common_prefs_items[] = {
 	{"ether", TYPE_STRING, false,     "device name of Mac ethernet adapter"},
 	{"etherconfig", TYPE_STRING, false,"path of network config script"},
 	{"udptunnel", TYPE_BOOLEAN, false, "tunnel all network packets over UDP"},
+	{"printer", TYPE_STRING, false,    "Host Printer: none, default, pdf (save in \"printdir\") or a host printer's name"},
+	{"printdir", TYPE_STRING, false,   "folder for the Host Printer's PDFs"},
 	{"udpport", TYPE_INT32, false,    "IP port number for tunneling"},
 	{"udpappletalkonly", TYPE_BOOLEAN, false, "tunnel only AppleTalk over UDP, other packets use ether"},
 	{"redir", TYPE_STRING, true,      "port forwarding for slirp"},

@@ -34,14 +34,16 @@ PLAT_SRCS = $(PLATFORM)/prefs_windows.cpp $(PLATFORM)/util_windows.cpp
 # USE_JIT as in the emulator build: the JIT prefs get their defaults
 PLAT_DEFS = -DHAVE_CONFIG_H -DWIN32 $(if $(shell grep -l -e -DUSE_JIT $(PLATFORM)/Makefile),-DUSE_JIT)
 SDL_CFLAGS = $(shell pkg-config --cflags sdl3)
-SDL_LIBS = -static-libgcc -static-libstdc++ $(shell pkg-config --libs sdl3)
+SDL_LIBS = -static-libgcc -static-libstdc++ $(shell pkg-config --libs sdl3) -lwinspool
 else
 PLATFORM = $(SRC)/Unix
 EXE = $(NAME)
 PLAT_SRCS = $(PLATFORM)/prefs_unix.cpp
-PLAT_DEFS = -DHAVE_CONFIG_H $(if $(shell grep -l -e -DUSE_JIT $(PLATFORM)/Makefile),-DUSE_JIT)
+# USE_JIT and CUPS (the host printer list) as in the emulator build
+HAVE_CUPS := $(shell grep -l -e -DHAVE_CUPS $(PLATFORM)/Makefile)
+PLAT_DEFS = -DHAVE_CONFIG_H $(if $(shell grep -l -e -DUSE_JIT $(PLATFORM)/Makefile),-DUSE_JIT) $(if $(HAVE_CUPS),-DHAVE_CUPS)
 SDL_CFLAGS = $(shell pkg-config --cflags sdl3)
-SDL_LIBS = $(shell pkg-config --libs sdl3)
+SDL_LIBS = $(shell pkg-config --libs sdl3) $(if $(HAVE_CUPS),-lcups)
 ifeq ($(shell uname),Darwin)
 # vmnet interface list, the names macOS shows for interfaces, the USB device list
 PLAT_SRCS += usb_list_macosx.mm

@@ -90,6 +90,10 @@ AC_ARG_WITH(bincue,
 AC_ARG_WITH(libvhd,   
   AS_HELP_STRING([--with-libvhd], [Enable VHD disk images]))
 
+AC_ARG_WITH(cups,
+  AS_HELP_STRING([--without-cups], [Host Printer: only save PDFs, don't print through CUPS]),
+  [WANT_CUPS=$withval], [WANT_CUPS=yes])
+
 AC_ARG_WITH(vdeplug,
   AS_HELP_STRING([--with-vdeplug], [Enable VDE virtual network support]),
   [],
@@ -409,6 +413,18 @@ AS_IF([test  "x$have_libvhd" = "xyes" ], [
 	   AC_CHECK_LIB(vhd, vhd_io_write)
 	   AC_CHECK_LIB(vhd, vhd_close)
 ])
+
+dnl Host Printer: zlib for its PDFs, CUPS to print them
+AC_CHECK_HEADER(zlib.h, [AC_CHECK_LIB(z, deflate, [
+  CPPFLAGS="$CPPFLAGS -DHAVE_ZLIB"
+  LIBS="$LIBS -lz"
+  AS_IF([test "x$WANT_CUPS" = "xyes"], [
+    AC_CHECK_HEADER(cups/cups.h, [AC_CHECK_LIB(cups, cupsPrintFile, [
+      CPPFLAGS="$CPPFLAGS -DHAVE_CUPS"
+      LIBS="$LIBS -lcups"
+    ])])
+  ])
+])])
 
 
 

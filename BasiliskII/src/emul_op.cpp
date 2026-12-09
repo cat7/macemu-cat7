@@ -35,6 +35,7 @@
 #include "sony.h"
 #include "disk.h"
 #include "cdrom.h"
+#include "print_host.h"
 #include "scsi.h"
 #include "scsi_target.h"
 #include "video.h"
@@ -318,6 +319,14 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 
 		case M68K_EMUL_OP_CDROM_CONTROL:
 			r->d[0] = CDROMControl(r->a[0], r->a[1]);
+			break;
+
+		case M68K_EMUL_OP_PRINT_CONTROL:	// Host printer driver
+			r->d[0] = PrintHostControl(r->a[0], r->a[1]);
+			break;
+
+		case M68K_EMUL_OP_PRINT_OPEN:
+			r->d[0] = PrintHostOpen(r->a[0], r->a[1]);
 			break;
 
 		case M68K_EMUL_OP_CDROM_STATUS:

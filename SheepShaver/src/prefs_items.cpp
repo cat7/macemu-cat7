@@ -45,6 +45,8 @@ prefs_desc common_prefs_items[] = {
 	{"screenmodes", TYPE_INT32, false,  "bitmap of allowed fullscreen video modes"},
 	{"seriala", TYPE_STRING, false,     "device name of Mac serial port A"},
 	{"serialb", TYPE_STRING, false,     "device name of Mac serial port B"},
+	{"printer", TYPE_STRING, false,     "Host Printer: none, default, pdf (save in \"printdir\") or a host printer's name"},
+	{"printdir", TYPE_STRING, false,    "folder for the Host Printer's PDFs"},
 	{"rom", TYPE_STRING, false,         "path of ROM file"},
 	{"bootdrive", TYPE_INT32, false,    "boot drive number"},
 	{"bootdriver", TYPE_INT32, false,   "boot driver number"},

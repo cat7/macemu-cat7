@@ -91,6 +91,8 @@ enum {
 	M68K_EMUL_OP_DEBUGUTIL,
 	M68K_EMUL_OP_IDLE_TIME,
 	M68K_EMUL_OP_SUSPEND,
+	M68K_EMUL_OP_PRINT_CONTROL,		// .VirtioPrint driver (Host Printer)
+	M68K_EMUL_OP_PRINT_OPEN,
 	M68K_EMUL_OP_MAX				// highest number
 };
 

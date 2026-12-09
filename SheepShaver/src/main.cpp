@@ -33,6 +33,7 @@
 #include "sony.h"
 #include "disk.h"
 #include "cdrom.h"
+#include "print_host.h"
 #include "scsi.h"
 #include "scsi_sim.h"
 #include "video.h"
@@ -161,6 +162,9 @@ bool InitAll(const char *vmdir)
 
 	// Init serial ports
 	SerialInit();
+
+	// Init host printer
+	PrintHostInit();
 
 	// Init Time Manager
 	TimerInit();
@@ -319,6 +323,9 @@ void ExitAll(void)
 
 	// Exit Time Manager
 	TimerExit();
+
+	// Exit host printer
+	PrintHostExit();
 
 	// Exit serial
 	SerialExit();
