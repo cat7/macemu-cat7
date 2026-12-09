@@ -47,7 +47,7 @@ All four zips include `Host Printer.img`, a floppy image with the Host Printer d
 Both emulators can print on the host's printers, or save each print job as a PDF. The Mac side is the "Host Printer" printer driver from [this fork of classicvirtio](https://github.com/cat7/classicvirtio) (`hostprinter/`), the same driver the qemu-system-m68k builds use. Each page is drawn into a 150 or 300 dpi image and sent to the emulator, which collects the pages into a PDF. That PDF goes to a host printer (CUPS on macOS and Linux, Windows printing on Windows) or into a folder.
 
 1. In the settings app, open **Serial & Network** and set **Host Printer → Print on** to the host's default printer, a particular printer, or **Save as PDF** with a folder.
-2. Add `Host Printer.img` to the floppy or volume list, start the Mac, and copy **Host Printer** into the System Folder's Extensions folder. (**Host Printer GX** is the same for Macs that use QuickDraw GX.)
+2. Add `Host Printer.img` to the volume list, not the floppy list (at startup the Mac ejects a floppy it cannot start from), start the Mac, and copy **Host Printer** into the System Folder's Extensions folder. (**Host Printer GX** is the same for Macs that use QuickDraw GX.)
 3. Choose **Host Printer** in the Chooser. Page Setup offers the paper sizes of the host printer.
 
 In a prefs file: `printer default`, `printer <host printer name>` or `printer pdf` with `printdir <folder>`; `printer none` turns it off. Tested with System 7.5.3 in BasiliskII and Mac OS 8.6 and 9.2 in SheepShaver.
