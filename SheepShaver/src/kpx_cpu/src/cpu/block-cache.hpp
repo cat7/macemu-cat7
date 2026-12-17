@@ -123,10 +123,15 @@ void block_cache< block_info, block_allocator >::clear_range(uintptr start, uint
 		return;
 
 	entry *p, *q;
-	if (cacheline(start) < cacheline(end - 1)) {
+	// A block may start up to a page before the range and run into it
+	const uintptr scan_start = start >= 4096 ? start - 4096 : 0;
+	// cacheline() wraps every HASH_SIZE words: the hash walk below only finds
+	// every block of the range if the range does not wrap and is shorter than
+	// that; otherwise blocks were missed and kept running stale code
+	if (end - scan_start < (uintptr)HASH_SIZE * 4 && cacheline(scan_start) < cacheline(end - 1)) {
 		// Optimize for short ranges flush
 		const int end_cl = cacheline(end - 1);
-		for (int cl = cacheline(start); cl <= end_cl; cl++) {
+		for (int cl = cacheline(scan_start); cl <= end_cl; cl++) {
 			p = cache_tags[cl];
 			while (p) {
 				q = p;
