@@ -2347,7 +2347,7 @@ void ErrorAlert(const char *text)
 }
 
 #ifdef SHEEPSHAVER
-// Called by PrefsInit()/PrefsExit() in SheepShaver (prefs_macosx.mm etc.)
+// Called by PrefsInit()/PrefsExit() in SheepShaver (dummy/prefs_dummy.cpp in the emulator)
 void prefs_init(void) {}
 void prefs_exit(void) {}
 #endif

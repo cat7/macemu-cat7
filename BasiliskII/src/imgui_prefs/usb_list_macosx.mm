@@ -1,8 +1,7 @@
 /*
  *  usb_list_macosx.mm - Host USB devices for the settings editor (macOS)
  *
- *  As in SheepShaver's Cocoa settings (MacOSX/Launcher/VMSettingsController.mm):
- *  devices are listed from ioreg, without opening them. The emulator takes a
+ *  Devices are listed from ioreg, without opening them. The emulator takes a
  *  device from macOS only when it runs as root, and as root it can take
  *  anything, so devices that must stay with the host get a reason they can't
  *  be chosen: keyboards and mice, devices holding a mounted volume that is
