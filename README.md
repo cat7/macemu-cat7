@@ -15,27 +15,29 @@ This fork of [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu) adds 
 - **Settings app**: a new settings editor built on Dear ImGui and SDL3 for both emulators, on Windows, macOS and Linux. It replaces the GTK settings window on Windows.
 - **vmnet** (macOS): shared, host-only and bridged networking through Apple's vmnet framework. It needs root.
 - **Host Printer**: the Mac prints on the host's printers (CUPS on macOS and Linux, Windows printing) or saves PDFs, in both emulators. See [Printing](#printing).
+- **Inserting disks while running**: floppy and CD images can be inserted while the Mac runs, from a menu, a key or by dropping the file on the window. See [Inserting disk images](#inserting-disk-images).
+- **Lower idle CPU use**: the Dynamic screen refresh setting now works with SDL. When nothing on the screen changes, it compares fewer rows per frame, which roughly halves the CPU time an idle BasiliskII uses on an M1 Mac.
 
 ### Downloads
 
-Builds of this fork, 9 December 2026. Each zip includes the emulator and its settings app. No Mac ROM or system software is included.
+Builds of this fork, 20 December 2026. Each zip includes the emulator and its settings app. No Mac ROM or system software is included.
 
-**SheepShaver** ([release page](https://github.com/cat7/macemu-cat7/releases/tag/sheepshaver-2026-12-09)):
+**SheepShaver** ([release page](https://github.com/cat7/macemu-cat7/releases/tag/sheepshaver-2026-12-20)):
 
 | Platform | Download | Notes |
 |---|---|---|
-| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal apps (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-09/SheepShaver-macOS-universal_09-12-2026.zip) | Not notarized: see [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
-| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-09/SheepShaver-Windows_09-12-2026.zip) | JIT. Includes `winusb-switch.exe` for USB pass-through. |
+| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal apps (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-20/SheepShaver-macOS-universal_20-12-2026.zip) | Not notarized: see [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
+| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-20/SheepShaver-Windows_20-12-2026.zip) | JIT. Includes `winusb-switch.exe` for USB pass-through. |
 | Linux | build from source | See [Linux build test](#linux-build-test). |
 
 Both SheepShaver zips include `SheepShaver-USB-RAVE-Utilities.iso`, a CD image with the SheepShaver RAVE extension and USB Adapter Card Support 1.4.6, which USB pass-through needs.
 
-**BasiliskII** ([release page](https://github.com/cat7/macemu-cat7/releases/tag/basiliskii-2026-12-09)):
+**BasiliskII** ([release page](https://github.com/cat7/macemu-cat7/releases/tag/basiliskii-2026-12-20)):
 
 | Platform | Download | Notes |
 |---|---|---|
-| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal apps (zip)](https://github.com/cat7/macemu-cat7/releases/download/basiliskii-2026-12-09/BasiliskII-macOS-universal_09-12-2026.zip) | Not notarized: open it as described in [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
-| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/basiliskii-2026-12-09/BasiliskII-Windows_09-12-2026.zip) | JIT. |
+| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal apps (zip)](https://github.com/cat7/macemu-cat7/releases/download/basiliskii-2026-12-20/BasiliskII-macOS-universal_20-12-2026.zip) | Not notarized: open it as described in [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
+| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/basiliskii-2026-12-20/BasiliskII-Windows_20-12-2026.zip) | JIT. |
 | Linux | build from source | See [Linux build test](#linux-build-test). |
 
 For System 7.x, choose the Mac IIci model in BasiliskII's settings: System 7.1 crashes at startup with the Quadra 900 model.
@@ -51,6 +53,18 @@ Both emulators can print on the host's printers, or save each print job as a PDF
 3. Choose **Host Printer** in the Chooser. Page Setup offers the paper sizes of the host printer.
 
 In a prefs file: `printer default`, `printer <host printer name>` or `printer pdf` with `printdir <folder>`; `printer none` turns it off. Tested with System 7.5.3 in BasiliskII and Mac OS 8.6 and 9.2 in SheepShaver.
+
+### Inserting disk images
+
+Floppy and CD images can be inserted while the Mac runs, in both emulators:
+
+- **macOS**: choose **File → Insert Disk Image…** in the emulator's menu bar.
+- **All platforms**: press the hotkey and O (Ctrl+O unless the hotkey is changed in the settings) for a file dialog.
+- **All platforms**: drop the image file on the emulator window.
+
+Images of 400K, 720K, 800K or 1.44 MB (also DiskCopy 4.2 images) go into a floppy drive; any other image goes into the CD-ROM drive. There is always a floppy drive, even when the settings list no floppy. If the drive already holds a disk, a message asks to eject it first. A floppy image that is read-only on the host shows up locked on the Mac.
+
+This also makes it possible to use a floppy that isn't a startup disk: at startup the Mac ejects a floppy it cannot start from, but it can be inserted again once the Mac is running.
 
 ### Linux build test
 
