@@ -348,15 +348,18 @@ void CDROMInit(void)
 
 }
 
-void CDROMDrop(const char *path) {
+// Insert a disk image into the last CD-ROM drive. Returns false if that
+// drive already holds a disk.
+bool CDROMDrop(const char *path) {
 	if (!drives.empty()) {
 		cdrom_drive_info &info = drives.back();
-		if (!info.drop) {
-			info.fh = Sys_open(path, true, true);
-			if (info.fh)
-				info.drop = true;
-		}
+		if (info.drop || (info.status && ReadMacInt8(info.status + dsDiskInPlace) != 0))
+			return false;
+		info.fh = Sys_open(path, true, true);
+		if (info.fh)
+			info.drop = true;
 	}
+	return true;
 }
 
 /*

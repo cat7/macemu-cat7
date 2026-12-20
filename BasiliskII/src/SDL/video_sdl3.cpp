@@ -2394,15 +2394,19 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 
 static void insert_disk_image(const char *path)
 {
+	const char *msg = NULL;
 	switch (SonyInsertImage(path)) {
 		case SONY_INSERT_NOT_FLOPPY:
-			CDROMDrop(path);
+			if (!CDROMDrop(path))
+				msg = "Eject the current CD before mounting a new one";
 			break;
-		case SONY_INSERT_NO_DRIVE: {
-			char *old = (char *)__sync_lock_test_and_set(&insert_disk_message, strdup("Eject the current floppy before mounting a new one"));
-			free(old);
+		case SONY_INSERT_NO_DRIVE:
+			msg = "Eject the current floppy before mounting a new one";
 			break;
-		}
+	}
+	if (msg) {
+		char *old = (char *)__sync_lock_test_and_set(&insert_disk_message, strdup(msg));
+		free(old);
 	}
 }
 
