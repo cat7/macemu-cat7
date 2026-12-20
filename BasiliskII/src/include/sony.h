@@ -37,6 +37,10 @@ extern void SonyInterrupt(void);
 
 extern bool SonyMountVolume(void *fh);
 
+// Insert a floppy disk image while running (from any thread)
+enum { SONY_INSERT_OK, SONY_INSERT_NOT_FLOPPY, SONY_INSERT_NO_DRIVE };
+extern int SonyInsertImage(const char *path);
+
 extern int16 SonyOpen(uint32 pb, uint32 dce);
 extern int16 SonyPrime(uint32 pb, uint32 dce);
 extern int16 SonyControl(uint32 pb, uint32 dce);

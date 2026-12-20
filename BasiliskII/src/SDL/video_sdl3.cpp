@@ -68,6 +68,7 @@
 #include "video_blit.h"
 #include "vm_alloc.h"
 #include "cdrom.h"
+#include "sony.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -121,6 +122,15 @@ const uint32 DYNAMIC_ROW_STEP = 8;
 static bool dynamic_events_seen = true;
 static uint32 dynamic_quiet_ticks = 0;
 static uint32 dynamic_phase = 0;
+
+// Inserting disk images while running: hotkey-O and the macOS File menu
+// open a file dialog, dropped files are inserted directly. The dialog and
+// messages are shown from the emulator's main thread (VideoInterrupt/VBL).
+static int insert_disk_requested = 0;
+static char *insert_disk_message = NULL;
+static void insert_disk_image(const char *path);
+static void request_insert_disk(void);
+static void handle_insert_disk_requests(void);
 
 static int16 mouse_wheel_mode;
 static int16 mouse_wheel_lines;
@@ -1480,6 +1490,10 @@ bool VideoInit(bool classic)
 	// Init keycode translation
 	keycode_init();
 
+#ifdef SDL_PLATFORM_MACOS
+	add_insert_disk_menu_osx(request_insert_disk);
+#endif
+
 	// Read prefs
 	frame_skip = PrefsFindInt32("frameskip");
 	mouse_wheel_mode = PrefsFindInt32("mousewheelmode");
@@ -1832,6 +1846,8 @@ void VideoVBL(void)
 	if (emerg_quit)
 		QuitEmulator();
 
+	handle_insert_disk_requests();
+
 #ifdef WIN32
 	sync_sdl_focus();
 #endif
@@ -1867,6 +1883,8 @@ void VideoInterrupt(void)
 	// Emergency quit requested? Then quit
 	if (emerg_quit)
 		QuitEmulator();
+
+	handle_insert_disk_requests();
 
 #ifdef VIDEO_CHROMAKEY
 	if (display_type == DISPLAY_CHROMAKEY)
@@ -2206,7 +2224,7 @@ static int event2keycode(SDL_KeyboardEvent const &key, bool key_down)
 	case SDLK_L: return 0x25;
 	case SDLK_M: return 0x2e;
 	case SDLK_N: return 0x2d;
-	case SDLK_O: return 0x1f;
+	case SDLK_O: if (is_hotkey_down(key)) {if (!key_down) request_insert_disk(); return CODE_HOTKEY;} else return 0x1f;
 	case SDLK_P: return 0x23;
 	case SDLK_Q: return 0x0c;
 	case SDLK_R: return 0x0f;
@@ -2360,7 +2378,7 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 		} break;
 
 		case SDL_EVENT_DROP_FILE:
-			CDROMDrop(event->drop.data);
+			insert_disk_image(event->drop.data);
 			return EVENT_DROP_FROM_QUEUE;
 			break;
 	}
@@ -2368,6 +2386,51 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 	return EVENT_ADD_TO_QUEUE;
 }
 
+
+/*
+ *  Insert a disk image: floppy images go into a floppy drive, anything else
+ *  into the CD-ROM drive (any thread)
+ */
+
+static void insert_disk_image(const char *path)
+{
+	switch (SonyInsertImage(path)) {
+		case SONY_INSERT_NOT_FLOPPY:
+			CDROMDrop(path);
+			break;
+		case SONY_INSERT_NO_DRIVE: {
+			char *old = (char *)__sync_lock_test_and_set(&insert_disk_message, strdup("Eject the current floppy before mounting a new one"));
+			free(old);
+			break;
+		}
+	}
+}
+
+static void request_insert_disk(void)
+{
+	__sync_lock_test_and_set(&insert_disk_requested, 1);
+}
+
+static void SDLCALL insert_disk_dialog_done(void *userdata, const char * const *files, int filter)
+{
+	if (files && files[0])
+		insert_disk_image(files[0]);
+}
+
+// Show the file dialog and messages (main thread)
+static void handle_insert_disk_requests(void)
+{
+	if (__sync_lock_test_and_set(&insert_disk_requested, 0)) {
+		if (drv)
+			drv->ungrab_mouse();
+		SDL_ShowOpenFileDialog(insert_disk_dialog_done, NULL, sdl_window, NULL, 0, NULL, false);
+	}
+	char *msg = (char *)__sync_lock_test_and_set(&insert_disk_message, (char *)NULL);
+	if (msg) {
+		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, GetString(STR_WINDOW_TITLE), msg, sdl_window);
+		free(msg);
+	}
+}
 
 static void handle_events(void)
 {

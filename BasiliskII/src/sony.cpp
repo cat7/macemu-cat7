@@ -106,15 +106,17 @@ const uint8 SonyDriveIcon[258] = {
 
 // Struct for each drive
 struct sony_drive_info {
-	sony_drive_info() : num(0), fh(NULL), read_only(false), status(0) {}
-	sony_drive_info(void *fh_, bool ro) : num(0), fh(fh_), read_only(ro), status(0) {}
+	sony_drive_info() : num(0), fh(NULL), saved_fh(NULL), read_only(false), inserted(false), status(0) {}
+	sony_drive_info(void *fh_, bool ro) : num(0), fh(fh_), saved_fh(NULL), read_only(ro), inserted(false), status(0) {}
 
-	void close_fh(void) { Sys_close(fh); }
+	void close_fh(void) { if (fh) Sys_close(fh); if (saved_fh) Sys_close(saved_fh); fh = saved_fh = NULL; }
 
 	int num;			// Drive number
 	void *fh;			// Floppy driver file handle
+	void *saved_fh;		// Disk from the prefs while an inserted image is in the drive
 	bool to_be_mounted;	// Flag: drive must be mounted in accRun
 	bool read_only;		// Flag: force write protection
+	bool inserted;		// Flag: image inserted while running (closed on eject)
 	uint32 status;		// Mac address of drive status record
 };
 
@@ -128,6 +130,9 @@ uint32 SonyDriveIconAddr;
 
 // Flag: Control(accRun) has been called, interrupt routine is now active
 static bool acc_run_called = false;
+
+// Image inserted while running (SonyInsertImage()), waiting for the interrupt
+static void * volatile pending_insert = NULL;
 
 
 /*
@@ -168,6 +173,10 @@ void SonyInit(void)
 		if (fh)
 			drives.push_back(sony_drive_info(fh, SysIsReadOnly(fh)));
 	}
+
+	// Always have a drive, so that images can be inserted while running
+	if (drives.empty())
+		drives.push_back(sony_drive_info(NULL, false));
 }
 
 
@@ -209,12 +218,81 @@ bool SonyMountVolume(void *fh)
 
 
 /*
+ *  Insert a floppy disk image while running (any thread). Returns
+ *  SONY_INSERT_NOT_FLOPPY if the file is not a floppy image (400K, 720K,
+ *  800K or 1.44M, DiskCopy 4.2 included), SONY_INSERT_NO_DRIVE if every
+ *  drive holds a disk, and SONY_INSERT_OK when the disk will be mounted.
+ */
+
+static bool is_free_drive(const sony_drive_info &info)
+{
+	return info.status && ReadMacInt8(info.status + dsDiskInPlace) == 0;
+}
+
+int SonyInsertImage(const char *path)
+{
+	void *fh = Sys_open(path, false);
+	if (fh == NULL)
+		return SONY_INSERT_NOT_FLOPPY;
+	loff_t size = SysGetFileSize(fh);
+	if (size != 400 * 1024 && size != 720 * 1024 && size != 800 * 1024 && size != 1440 * 1024) {
+		Sys_close(fh);
+		return SONY_INSERT_NOT_FLOPPY;
+	}
+	bool free_drive = false;
+	drive_vec::const_iterator info, end = drives.end();
+	for (info = drives.begin(); info != end; ++info)
+		if (is_free_drive(*info))
+			free_drive = true;
+	if (!free_drive) {
+		Sys_close(fh);
+		return SONY_INSERT_NO_DRIVE;
+	}
+	void *old = __sync_lock_test_and_set(&pending_insert, fh);
+	if (old)
+		Sys_close(old);
+	return SONY_INSERT_OK;
+}
+
+// Put a pending inserted image into a free drive (interrupt time)
+static void insert_pending_image(void)
+{
+	void *fh = __sync_lock_test_and_set(&pending_insert, (void *)NULL);
+	if (fh == NULL)
+		return;
+	drive_vec::iterator info, end = drives.end();
+	for (info = drives.begin(); info != end; ++info)
+		if (is_free_drive(*info))
+			break;
+	if (info == end) {
+		Sys_close(fh);
+		return;
+	}
+	// An ejected disk from the prefs is kept for SysMountFirstFloppy() and
+	// comes back when the inserted image is ejected
+	if (info->inserted)
+		Sys_close(info->fh);
+	else
+		info->saved_fh = info->fh;
+	info->fh = fh;
+	info->inserted = true;
+	info->read_only = SysIsReadOnly(fh);
+	WriteMacInt8(info->status + dsDiskInPlace, 1);
+	WriteMacInt8(info->status + dsWriteProt, info->read_only ? 0xff : 0);
+	D(bug(" image inserted in drive %d\n", info->num));
+	info->to_be_mounted = true;
+}
+
+
+/*
  *  Mount volumes for which the to_be_mounted flag is set
  *  (called during interrupt time)
  */
 
 static void mount_mountable_volumes(void)
 {
+	insert_pending_image();
+
 	drive_vec::iterator info, end = drives.end();
 	for (info = drives.begin(); info != end; ++info) {
 
@@ -223,7 +301,7 @@ static void mount_mountable_volumes(void)
 		if (ReadMacInt8(info->status + dsDiskInPlace) == 0) {
 
 			// No, check if disk was inserted
-			if (SysIsDiskInserted(info->fh))
+			if (info->fh && SysIsDiskInserted(info->fh))
 				SonyMountVolume(info->fh);
 		}
 #endif
@@ -283,7 +361,7 @@ int16 SonyOpen(uint32 pb, uint32 dce)
 		info->num = FindFreeDriveNumber(1);
 		info->to_be_mounted = false;
 
-		if (info->fh) {
+		{	// Also without a disk: images can be inserted later
 
 			// Allocate drive status record
 			M68kRegisters r;
@@ -305,7 +383,7 @@ int16 SonyOpen(uint32 pb, uint32 dce)
 			WriteMacInt8(info->status + dsTwoMegFmt, 0xff);	// 1.44MB (0 = 720K)
 
 			// Disk in drive?
-			if (SysIsDiskInserted(info->fh)) {
+			if (info->fh && SysIsDiskInserted(info->fh)) {
 				WriteMacInt8(info->status + dsDiskInPlace, 1);	// Inserted removable disk
 				WriteMacInt8(info->status + dsWriteProt, info->read_only ? 0xff : 0);
 				D(bug(" disk inserted, flagging for mount\n"));
@@ -429,6 +507,12 @@ int16 SonyControl(uint32 pb, uint32 dce)
 			if (ReadMacInt8(info->status + dsDiskInPlace) > 0) {
 				SysEject(info->fh);
 				WriteMacInt8(info->status + dsDiskInPlace, 0);
+				if (info->inserted) {	// Release the image file
+					Sys_close(info->fh);
+					info->fh = info->saved_fh;
+					info->saved_fh = NULL;
+					info->inserted = false;
+				}
 			}
 			break;
 

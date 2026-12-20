@@ -63,6 +63,41 @@ void disable_SDL2_macosx_menu_bar_keyboard_shortcuts() {
 	}
 }
 
+// "File" menu with "Insert Disk Image…": no key equivalent, Cmd keys go to the Mac
+@interface InsertDiskMenuTarget : NSObject
+{
+@public
+	void (*action)(void);
+}
+- (void) insertDisk:(id)sender;
+@end
+
+@implementation InsertDiskMenuTarget
+- (void) insertDisk:(id)sender
+{
+	if (action)
+		action();
+}
+@end
+
+void add_insert_disk_menu_osx(void (*action)(void)) {
+	static InsertDiskMenuTarget *target = nil;
+	if (target != nil)
+		return;
+	target = [[InsertDiskMenuTarget alloc] init];
+	target->action = action;
+	NSMenu *menu = [[NSMenu alloc] initWithTitle:@"File"];
+	NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"Insert Disk Image\u2026" action:@selector(insertDisk:) keyEquivalent:@""];
+	item.target = target;
+	[menu addItem:item];
+	[item release];
+	NSMenuItem *menu_item = [[NSMenuItem alloc] initWithTitle:@"File" action:nil keyEquivalent:@""];
+	menu_item.submenu = menu;
+	[menu release];
+	[[NSApp mainMenu] insertItem:menu_item atIndex:1];
+	[menu_item release];
+}
+
 static NSWindow *get_nswindow(SDL_Window *window) {
 #if SDL_VERSION_ATLEAST(3, 0, 0)
 	SDL_PropertiesID props = SDL_GetWindowProperties(window);
