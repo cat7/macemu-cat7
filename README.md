@@ -20,24 +20,24 @@ This fork of [kanjitalk755/macemu](https://github.com/kanjitalk755/macemu) adds 
 
 ### Downloads
 
-Builds of this fork, 20 December 2026. Each zip includes the emulator and its settings app. No Mac ROM or system software is included.
+Builds of this fork, 22 December 2026. Each zip includes the emulator and its settings app. No Mac ROM or system software is included.
 
-**SheepShaver** ([release page](https://github.com/cat7/macemu-cat7/releases/tag/sheepshaver-2026-12-20)):
+**SheepShaver** ([release page](https://github.com/cat7/macemu-cat7/releases/tag/sheepshaver-2026-12-22)):
 
 | Platform | Download | Notes |
 |---|---|---|
-| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal apps (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-20/SheepShaver-macOS-universal_20-12-2026.zip) | Not notarized: see [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
-| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-20/SheepShaver-Windows_20-12-2026.zip) | JIT. Includes `winusb-switch.exe` for USB pass-through. |
+| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal apps (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-22/SheepShaver-macOS-universal_22-12-2026.zip) | Not notarized: see [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
+| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/sheepshaver-2026-12-22/SheepShaver-Windows_22-12-2026.zip) | JIT. Includes `winusb-switch.exe` for USB pass-through. |
 | Linux | build from source | See [Linux build test](#linux-build-test). |
 
 Both SheepShaver zips include `SheepShaver-USB-RAVE-Utilities.iso`, a CD image with the SheepShaver RAVE extension and USB Adapter Card Support 1.4.6, which USB pass-through needs.
 
-**BasiliskII** ([release page](https://github.com/cat7/macemu-cat7/releases/tag/basiliskii-2026-12-20)):
+**BasiliskII** ([release page](https://github.com/cat7/macemu-cat7/releases/tag/basiliskii-2026-12-22)):
 
 | Platform | Download | Notes |
 |---|---|---|
-| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal apps (zip)](https://github.com/cat7/macemu-cat7/releases/download/basiliskii-2026-12-20/BasiliskII-macOS-universal_20-12-2026.zip) | Not notarized: open it as described in [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
-| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/basiliskii-2026-12-20/BasiliskII-Windows_20-12-2026.zip) | JIT. |
+| macOS 10.13+ (Intel), 11+ (Apple Silicon) | [universal apps (zip)](https://github.com/cat7/macemu-cat7/releases/download/basiliskii-2026-12-22/BasiliskII-macOS-universal_22-12-2026.zip) | Not notarized: open it as described in [Opening SheepShaver on macOS](#opening-sheepshaver-on-macos). JIT on Intel only. |
+| Windows (32-bit build) | [exe with DLLs (zip)](https://github.com/cat7/macemu-cat7/releases/download/basiliskii-2026-12-22/BasiliskII-Windows_22-12-2026.zip) | JIT. |
 | Linux | build from source | See [Linux build test](#linux-build-test). |
 
 For System 7.x, choose the Mac IIci model in BasiliskII's settings: System 7.1 crashes at startup with the Quadra 900 model.
@@ -65,6 +65,8 @@ Floppy and CD images can be inserted while the Mac runs, in both emulators:
 Images of 400K, 720K, 800K or 1.44 MB (also DiskCopy 4.2 images) go into a floppy drive; any other image goes into the CD-ROM drive. There is always a floppy drive, even when the settings list no floppy. If the drive already holds a disk, a message asks to eject it first. A floppy image that is read-only on the host shows up locked on the Mac.
 
 This also makes it possible to use a floppy that isn't a startup disk: at startup the Mac ejects a floppy it cannot start from, but it can be inserted again once the Mac is running.
+
+The Mac sees each floppy image as the disk it would be: 400K single-sided, 800K double-sided, 720K or 1.44 MB. Erasing a 400K or 720K disk in the Finder makes it an 800K disk, as on a real Mac with a SuperDrive, and the image file grows to 800K. For a 400K disk, start from a blank 400K image. System 7 can read and write 400K MFS disks (the file system of the first Macs); Mac OS 8 and later can't.
 
 ### Linux build test
 
