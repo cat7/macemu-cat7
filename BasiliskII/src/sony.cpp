@@ -106,8 +106,8 @@ const uint8 SonyDriveIcon[258] = {
 
 // Struct for each drive
 struct sony_drive_info {
-	sony_drive_info() : num(0), fh(NULL), saved_fh(NULL), read_only(false), inserted(false), status(0) {}
-	sony_drive_info(void *fh_, bool ro) : num(0), fh(fh_), saved_fh(NULL), read_only(ro), inserted(false), status(0) {}
+	sony_drive_info() : num(0), fh(NULL), saved_fh(NULL), read_only(false), inserted(false), formatted(-1), status(0) {}
+	sony_drive_info(void *fh_, bool ro) : num(0), fh(fh_), saved_fh(NULL), read_only(ro), inserted(false), formatted(-1), status(0) {}
 
 	void close_fh(void) { if (fh) Sys_close(fh); if (saved_fh) Sys_close(saved_fh); fh = saved_fh = NULL; }
 
@@ -117,6 +117,7 @@ struct sony_drive_info {
 	bool to_be_mounted;	// Flag: drive must be mounted in accRun
 	bool read_only;		// Flag: force write protection
 	bool inserted;		// Flag: image inserted while running (closed on eject)
+	int formatted;		// Format the Mac gave the disk (Control 6), -1 = from the image size
 	uint32 status;		// Mac address of drive status record
 };
 
@@ -147,6 +148,58 @@ static drive_vec::iterator get_drive_info(int num)
 			return info;
 	}
 	return info;
+}
+
+
+/*
+ *  Disk format of the image in a drive, from its size: 400K and 800K are
+ *  GCR disks (400K single-sided), 720K and 1440K MFM ones. Anything else
+ *  is reported as 1440K, as before.
+ */
+
+enum { FMT_400K, FMT_800K, FMT_720K, FMT_1440K };
+
+static int disk_format(const sony_drive_info &info)
+{
+	if (info.fh == NULL)
+		return FMT_1440K;
+	if (info.formatted >= 0)
+		return info.formatted;
+	switch (SysGetFileSize(info.fh)) {
+		case 400 * 1024: return FMT_400K;
+		case 800 * 1024: return FMT_800K;
+		case 720 * 1024: return FMT_720K;
+		default: return FMT_1440K;
+	}
+}
+
+// The Sony driver's format list (as in the Quadra ROM): blocks, then flags,
+// sectors per track and tracks (GCR disks have 8 to 12 sectors per track)
+static const struct { uint32 blocks; uint32 flags; } format_list[] = {
+	{  800, 0x810a0050 },	// 400K: 1 side
+	{ 1600, 0x820a0050 },	// 800K: 2 sides
+	{ 1440, 0x82090050 },	// 720K: 2 sides, 9 sectors per track
+	{ 2880, 0x92120050 },	// 1440K: 2 sides, high density, 18 sectors per track
+};
+
+// The formats the disk in the drive takes, as a range of format_list
+static void disk_formats(const sony_drive_info &info, int &first, int &last)
+{
+	if (disk_format(info) == FMT_1440K)
+		first = last = FMT_1440K;
+	else {
+		first = FMT_400K;
+		last = FMT_720K;
+	}
+}
+
+// Set the disk fields of the drive status for the disk in the drive
+static void set_disk_status(const sony_drive_info &info)
+{
+	int fmt = disk_format(info);
+	WriteMacInt8(info.status + dsTwoSideFmt, fmt == FMT_400K ? 0 : 0xff);
+	WriteMacInt8(info.status + dsMFMDisk, fmt == FMT_720K || fmt == FMT_1440K ? 0xff : 0);	// MFM (0 = GCR)
+	WriteMacInt8(info.status + dsTwoMegFmt, fmt == FMT_1440K ? 0xff : 0);	// 1.44MB (0 = 720K)
 }
 
 
@@ -206,6 +259,7 @@ bool SonyMountVolume(void *fh)
 		D(bug("Looking for disk in drive %d\n", info->num));
 		if (SysIsDiskInserted(info->fh)) {
 			info->read_only = SysIsReadOnly(info->fh);
+			set_disk_status(*info);
 			WriteMacInt8(info->status + dsDiskInPlace, 1);	// Inserted removable disk
 			WriteMacInt8(info->status + dsWriteProt, info->read_only ? 0xff : 0);
 			D(bug(" disk inserted, mounting\n"));
@@ -276,7 +330,9 @@ static void insert_pending_image(void)
 		info->saved_fh = info->fh;
 	info->fh = fh;
 	info->inserted = true;
+	info->formatted = -1;
 	info->read_only = SysIsReadOnly(fh);
+	set_disk_status(*info);
 	WriteMacInt8(info->status + dsDiskInPlace, 1);
 	WriteMacInt8(info->status + dsWriteProt, info->read_only ? 0xff : 0);
 	D(bug(" image inserted in drive %d\n", info->num));
@@ -384,6 +440,7 @@ int16 SonyOpen(uint32 pb, uint32 dce)
 
 			// Disk in drive?
 			if (info->fh && SysIsDiskInserted(info->fh)) {
+				set_disk_status(*info);
 				WriteMacInt8(info->status + dsDiskInPlace, 1);	// Inserted removable disk
 				WriteMacInt8(info->status + dsWriteProt, info->read_only ? 0xff : 0);
 				D(bug(" disk inserted, flagging for mount\n"));
@@ -493,15 +550,35 @@ int16 SonyControl(uint32 pb, uint32 dce)
 			}
 			break;
 
-		case 6:			// Format disk
+		case 6: {		// Format disk
+			// csParam: 1-based number in the format list, 0 = the current format.
+			// Like a real double-density disk, an image takes any of the
+			// double-density formats: a 400K image formatted as 800K becomes
+			// an 800K image (the Finder always offers 800K for these disks).
+			int first, last, fmt = ReadMacInt16(pb + csParam);
+			disk_formats(*info, first, last);
+			int new_fmt = fmt == 0 ? disk_format(*info) : first + fmt - 1;
 			if (info->read_only) {
 				err = wPrErr;
-			} else if (ReadMacInt8(info->status + dsDiskInPlace) > 0) {
-				if (!SysFormat(info->fh))
-					err = writErr;
-			} else
+			} else if (ReadMacInt8(info->status + dsDiskInPlace) <= 0) {
 				err = offLinErr;
+			} else if (new_fmt > last) {
+				err = paramErr;
+			} else {
+				loff_t size = SysGetFileSize(info->fh), new_size = loff_t(format_list[new_fmt].blocks) * 512;
+				static uint8 zero[512];
+				for (loff_t pos = size; pos < new_size && err == noErr; pos += 512)	// grow the image
+					if (Sys_write(info->fh, zero, pos, 512) != 512)
+						err = writErr;
+				if (err == noErr && !SysFormat(info->fh))
+					err = writErr;
+				if (err == noErr) {
+					info->formatted = new_fmt;
+					set_disk_status(*info);
+				}
+			}
 			break;
+		}
 
 		case 7:			// Eject
 			if (ReadMacInt8(info->status + dsDiskInPlace) > 0) {
@@ -512,6 +589,7 @@ int16 SonyControl(uint32 pb, uint32 dce)
 					info->fh = info->saved_fh;
 					info->saved_fh = NULL;
 					info->inserted = false;
+					info->formatted = -1;
 				}
 			}
 			break;
@@ -583,16 +661,23 @@ int16 SonyStatus(uint32 pb, uint32 dce)
 	switch (code) {
 		case 6:			// Return list of supported disk formats
 			if (ReadMacInt16(pb + csParam) > 0) {	// At least one entry requested?
+				// Like Apple's SuperDrive driver: a double-density disk takes
+				// 400K, 800K and 720K, a high-density one 1440K
 				uint32 adr = ReadMacInt32(pb + csParam + 2);
-				WriteMacInt16(pb + csParam, 1);		// 1 format supported
-				WriteMacInt32(adr, 2880);			// 2880 sectors
-				WriteMacInt32(adr + 4, 0xd2120050);	// DD, 2 heads, 18 secs/track, 80 tracks
+				int max = ReadMacInt16(pb + csParam);
+				int first, last, n = 0;
+				disk_formats(*info, first, last);
+				for (int f = first; f <= last && n < max; f++, n++) {
+					WriteMacInt32(adr + n * 8, format_list[f].blocks);
+					WriteMacInt32(adr + n * 8 + 4, format_list[f].flags | (f == disk_format(*info) ? 0x40000000 : 0));
+				}
+				WriteMacInt16(pb + csParam, n);
 
 				// Upper byte of format flags:
 				//  bit #7: number of tracks, sectors, and heads is valid
 				//  bit #6: current disk has this format
 				//  bit #5: <unused>
-				//  bit #4: double density
+				//  bit #4: high density
 				//  bits #3..#0: number of heads
 			} else {
 				err = paramErr;
