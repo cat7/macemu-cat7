@@ -178,7 +178,7 @@ void ScsiSimExit(void)
 
 bool ScsiSimActive(void)
 {
-	return (ROMType == ROMTYPE_NEWWORLD || ROMType == ROMTYPE_TNT) && (PrefsFindString("scsidisk", 0) != NULL || PrefsFindString("scsicdrom", 0) != NULL);
+	return (ROMType == ROMTYPE_NEWWORLD || ROMType == ROMTYPE_TNT) && (PrefsFindString("scsidisk", 0) != NULL || PrefsFindString("scsicdrom", 0) != NULL || PrefsFindString("scsipass", 0) != NULL);
 }
 
 
@@ -187,7 +187,7 @@ int ScsiSimBootID(void)
 	int id = PrefsFindInt32("bootscsi");
 	if (id < 0 || id >= MAX_TARGETS)
 		return -1;
-	if (PrefsFindString("scsidisk", 0) == NULL && PrefsFindString("scsicdrom", 0) == NULL)
+	if (PrefsFindString("scsidisk", 0) == NULL && PrefsFindString("scsicdrom", 0) == NULL && PrefsFindString("scsipass", 0) == NULL)
 		return -1;
 	return id;
 }

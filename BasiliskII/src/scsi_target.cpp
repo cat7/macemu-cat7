@@ -39,6 +39,7 @@
 #include "prefs.h"
 #include "sys.h"
 #include "scsi_target.h"
+#include "scsi_pass.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -70,6 +71,9 @@ struct scsi_disk {
 	uint32 blocks;					// size / block_size
 	bool read_only;
 	uint8 sense_key, asc, ascq;		// pending sense data
+	void *pass;						// host drive passed through ("scsipass"), else NULL
+	uint8 pass_sense[18];			// its sense data, fetched by the host (autosense)
+	bool pass_sense_valid;
 };
 
 static scsi_disk targets[MAX_TARGETS];
@@ -110,17 +114,45 @@ static int free_scsi_id(bool cdrom, const bool *used)
 	return -1;
 }
 
+// Open a host drive for "scsipass"; it reports its own type in INQUIRY
+static void open_pass_target(const char *spec, int id)
+{
+	void *pass = ScsiPassOpen(spec);
+	if (pass == NULL)
+		return;
+	uint8 cdb[6] = {0x12, 0, 0, 0, 36, 0};
+	uint8 inq[36], sense[18];
+	memset(inq, 0, sizeof(inq));
+	uint32 n = 0;
+	int status = ScsiPassExecute(pass, cdb, 6, inq, sizeof(inq), SCSI_PASS_IN, 10000, sense, n);
+	if (status != STATUS_GOOD || n < 32) {
+		printf("WARNING: scsipass: the drive doesn't answer INQUIRY\n");
+		ScsiPassClose(pass);
+		return;
+	}
+	scsi_disk &d = targets[id];
+	memset(&d, 0, sizeof(d));
+	d.pass = pass;
+	d.cdrom = (inq[0] & 0x1f) == 5;
+	d.read_only = d.cdrom;
+	num_targets++;
+	printf("SCSI ID %d: host drive %.8s %.16s %.4s (passed through)\n", id, inq + 8, inq + 16, inq + 32);
+}
+
 void ScsiTargetInit(void)
 {
 	num_targets = 0;
-	for (int i = 0; i < MAX_TARGETS; i++)
+	for (int i = 0; i < MAX_TARGETS; i++) {
 		targets[i].fh = NULL;
+		targets[i].pass = NULL;
+	}
 
 	// IDs given in the prefs first, so the automatic ones go around them
+	static const char *const prefs[3] = {"scsidisk", "scsicdrom", "scsipass"};
 	bool used[MAX_TARGETS] = {false};
-	for (int cdrom = 0; cdrom < 2; cdrom++) {
+	for (int kind = 0; kind < 3; kind++) {
 		const char *str;
-		for (int index = 0; (str = PrefsFindString(cdrom ? "scsicdrom" : "scsidisk", index)) != NULL; index++) {
+		for (int index = 0; (str = PrefsFindString(prefs[kind], index)) != NULL; index++) {
 			int id = parse_scsi_id(str);
 			if (id >= 0)
 				used[id] = true;
@@ -128,13 +160,13 @@ void ScsiTargetInit(void)
 	}
 	bool claimed[MAX_TARGETS] = {false};
 
-	for (int cdrom = 0; cdrom < 2; cdrom++) {
-		const char *pref = cdrom ? "scsicdrom" : "scsidisk";
+	for (int kind = 0; kind < 3; kind++) {
+		bool cdrom = kind == 1;
 		const char *str;
-		for (int index = 0; (str = PrefsFindString(pref, index)) != NULL; index++) {
+		for (int index = 0; (str = PrefsFindString(prefs[kind], index)) != NULL; index++) {
 			int id = parse_scsi_id(str);
 			if (id < 0) {
-				id = free_scsi_id(cdrom, used);
+				id = free_scsi_id(kind != 0, used);
 				if (id >= 0)
 					used[id] = true;
 			}
@@ -143,6 +175,10 @@ void ScsiTargetInit(void)
 				continue;
 			}
 			claimed[id] = true;
+			if (kind == 2) {
+				open_pass_target(str, id);
+				continue;
+			}
 			bool read_only = cdrom;
 			if (str[0] == '*') {
 				read_only = true;
@@ -639,6 +675,116 @@ static uint8 execute_cdb(scsi_disk &d, const uint8 *cdb, int cdb_len,
 
 
 /*
+ *  Host drive passed through ("scsipass"): commands go to the drive as they
+ *  are, with two additions for old Mac software
+ */
+
+// Turn on buffer underrun protection (BUFE in the write parameters page) when
+// the Mac sets up a burn: software from before ~2000 doesn't know the bit, and
+// emulator pauses must not ruin the disc
+static void enable_bufe(bool ten, uint8 *buf, uint32 len)
+{
+	if (len < (ten ? 8U : 4U))
+		return;
+	uint32 pos = ten ? 8 + ((buf[6] << 8) | buf[7]) : 4 + buf[3];
+	while (pos + 2 < len) {
+		uint8 page = buf[pos] & 0x3f;
+		uint32 page_len = buf[pos + 1];
+		if (page == 0x05 && page_len >= 1) {
+			if (!(buf[pos + 2] & 0x40))
+				D(bug(" scsipass: BUFE turned on\n"));
+			buf[pos + 2] |= 0x40;
+		}
+		pos += 2 + page_len;
+	}
+}
+
+// Writing a disc: closing, blanking, formatting and flushing can take minutes
+static uint32 pass_timeout(uint8 op)
+{
+	switch (op) {
+		case 0x04:	// FORMAT UNIT
+		case 0x1b:	// START STOP UNIT
+		case 0x35:	// SYNCHRONIZE CACHE
+		case 0x53:	// RESERVE TRACK
+		case 0x5b:	// CLOSE TRACK/SESSION
+		case 0xa1:	// BLANK
+			return 30 * 60 * 1000;
+		default:
+			return 60 * 1000;
+	}
+}
+
+static uint8 pass_command(scsi_disk &d, const uint8 *cdb, int cdb_len, const std::vector<segment> &segs, bool data_in, uint32 &transferred)
+{
+	transferred = 0;
+	uint8 op = cdb[0];
+
+	// The host fetched the sense data of the last failed command (autosense),
+	// so the drive has none left for a REQUEST SENSE
+	if (op == 0x03 && d.pass_sense_valid) {
+		uint32 n = cdb[4] < 18 ? cdb[4] : 18;
+		transferred = copy_to_mac(segs, d.pass_sense, n);
+		d.pass_sense_valid = false;
+		return STATUS_GOOD;
+	}
+	d.pass_sense_valid = false;
+
+	// Mac OS recognizes Apple CD drives by their vendor page (MODE SENSE page
+	// 0x30); other drives may have a page 0x30 of their own. Answer it like
+	// an image CD-ROM does.
+	if (d.cdrom && (op == 0x1a || op == 0x5a) && (cdb[2] & 0x3f) == 0x30) {
+		std::vector<uint8> in;
+		uint32 t;
+		uint8 status = execute_cdb(d, cdb, cdb_len, segs, in, t);
+		if (status == STATUS_GOOD && data_in && !in.empty())
+			transferred = copy_to_mac(segs, &in[0], in.size());
+		return status;
+	}
+
+	uint32 len = segments_size(segs);
+	std::vector<uint8> buf(len ? len : 1);
+	if (!data_in && len) {
+		copy_from_mac(segs, &buf[0], len);
+		if (op == 0x15 || op == 0x55)
+			enable_bufe(op == 0x55, &buf[0], len);
+	}
+
+	uint8 sense[18];
+	uint32 n = 0;
+	int status = ScsiPassExecute(d.pass, cdb, cdb_len, &buf[0], len,
+	                             len == 0 ? SCSI_PASS_NONE : data_in ? SCSI_PASS_IN : SCSI_PASS_OUT,
+	                             pass_timeout(op), sense, n);
+#if DEBUG
+	{
+		char hex[3 * 16 + 1] = "", data[3 * 24 + 1] = "";
+		for (int i = 0; i < cdb_len && i < 16; i++)
+			sprintf(hex + 3 * i, "%02x ", cdb[i]);
+		for (uint32 i = 0; i < n && i < 24 && data_in; i++)
+			sprintf(data + 3 * i, "%02x ", buf[i]);
+		bug(" scsipass: [%s] len %u -> status %d, %u bytes: %s\n", hex, len, status, n, data);
+		if (status == STATUS_CHECK_CONDITION)
+			bug(" scsipass: sense key %x asc %02x ascq %02x\n", sense[2] & 0x0f, sense[12], sense[13]);
+	}
+#endif
+	if (status == SCSI_PASS_TRANSPORT_ERROR) {
+		memset(d.pass_sense, 0, 18);
+		d.pass_sense[0] = 0x70;
+		d.pass_sense[2] = 0x0b;		// aborted command
+		d.pass_sense[7] = 10;
+		d.pass_sense_valid = true;
+		return STATUS_CHECK_CONDITION;
+	}
+	if (status == STATUS_CHECK_CONDITION) {
+		memcpy(d.pass_sense, sense, 18);
+		d.pass_sense_valid = true;
+	}
+	transferred = data_in && n ? copy_to_mac(segs, &buf[0], n) : n;
+	return status;
+}
+
+
+/*
  *  Interface
  */
 
@@ -647,7 +793,10 @@ void ScsiTargetExit(void)
 	for (int i = 0; i < MAX_TARGETS; i++) {
 		if (targets[i].fh)
 			Sys_close(targets[i].fh);
+		if (targets[i].pass)
+			ScsiPassClose(targets[i].pass);
 		targets[i].fh = NULL;
+		targets[i].pass = NULL;
 	}
 	num_targets = 0;
 }
@@ -659,7 +808,7 @@ int ScsiTargetCount(void)
 
 bool ScsiTargetPresent(int id)
 {
-	return id >= 0 && id < MAX_TARGETS && targets[id].fh != NULL;
+	return id >= 0 && id < MAX_TARGETS && (targets[id].fh != NULL || targets[id].pass != NULL);
 }
 
 bool ScsiTargetIsCDROM(int id)
@@ -678,6 +827,8 @@ uint8 ScsiTargetCommand(int id, const uint8 *cdb, int cdb_len, const std::vector
 	transferred = 0;
 	if (!ScsiTargetPresent(id))
 		return STATUS_CHECK_CONDITION;
+	if (targets[id].pass)
+		return pass_command(targets[id], cdb, cdb_len, segs, data_in, transferred);
 	std::vector<uint8> in;
 	uint8 status = execute_cdb(targets[id], cdb, cdb_len, segs, in, transferred);
 	if (!in.empty() && data_in)
@@ -691,8 +842,17 @@ void ScsiTargetSense(int id, uint8 *sense)
 		memset(sense, 0, 18);
 		return;
 	}
-	make_sense_data(targets[id], sense);
-	set_sense(targets[id], SENSE_NO_SENSE, 0);
+	scsi_disk &d = targets[id];
+	if (d.pass) {
+		if (d.pass_sense_valid)
+			memcpy(sense, d.pass_sense, 18);
+		else
+			make_sense_data(d, sense);
+		d.pass_sense_valid = false;
+		return;
+	}
+	make_sense_data(d, sense);
+	set_sense(d, SENSE_NO_SENSE, 0);
 }
 
 

@@ -1,0 +1,1 @@
+../../../BasiliskII/src/include/scsi_pass.h
