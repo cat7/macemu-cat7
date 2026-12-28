@@ -743,17 +743,65 @@ static uint8 pass_command(scsi_disk &d, const uint8 *cdb, int cdb_len, const std
 	}
 
 	uint32 len = segments_size(segs);
-	std::vector<uint8> buf(len ? len : 1);
+	std::vector<uint8> mac(len ? len : 1);
+	if (!data_in && len)
+		copy_from_mac(segs, &mac[0], len);
+
+	// CD/DVD drives (MMC) need not support the 6-byte commands, and many
+	// don't (an LG GP57EB40 rejects READ(6) and MODE SELECT(6)). Mac software
+	// uses them, Apple System Profiler for instance READ(6) to look at the
+	// disc. Send the 10-byte forms instead.
+	uint8 cdb10[10];
+	uint32 host_len = len;
+	int six = 0;		// 6-byte command that was translated
+	if (op == 0x08 || op == 0x0a) {		// READ(6), WRITE(6)
+		uint32 lba = ((cdb[1] & 0x1f) << 16) | (cdb[2] << 8) | cdb[3];
+		uint32 blocks = cdb[4] ? cdb[4] : 256;
+		memset(cdb10, 0, sizeof(cdb10));
+		cdb10[0] = op == 0x08 ? 0x28 : 0x2a;
+		cdb10[2] = lba >> 24; cdb10[3] = lba >> 16; cdb10[4] = lba >> 8; cdb10[5] = lba;
+		cdb10[7] = blocks >> 8; cdb10[8] = blocks;
+		cdb10[9] = cdb[5];
+		six = op;
+	} else if (op == 0x1a) {			// MODE SENSE(6)
+		// At least the whole 8-byte header, even when the Mac asks only
+		// for the first bytes (to learn the length)
+		host_len = cdb[4] + 4 < 8 ? 8 : cdb[4] + 4;
+		memset(cdb10, 0, sizeof(cdb10));
+		cdb10[0] = 0x5a;
+		cdb10[1] = cdb[1] & 0x08;		// DBD
+		cdb10[2] = cdb[2];
+		cdb10[3] = cdb[3];
+		cdb10[7] = host_len >> 8; cdb10[8] = host_len;
+		cdb10[9] = cdb[5];
+		six = op;
+	} else if (op == 0x15 && len >= 4) {	// MODE SELECT(6)
+		host_len = len + 4;
+		memset(cdb10, 0, sizeof(cdb10));
+		cdb10[0] = 0x55;
+		cdb10[1] = cdb[1] & 0x11;		// PF, SP
+		cdb10[7] = host_len >> 8; cdb10[8] = host_len;
+		cdb10[9] = cdb[5];
+		six = op;
+	}
+
+	std::vector<uint8> buf(host_len ? host_len : 1);
 	if (!data_in && len) {
-		copy_from_mac(segs, &buf[0], len);
+		if (six == 0x15) {	// 4-byte mode parameter header -> 8 bytes
+			buf[2] = mac[1];		// medium type
+			buf[3] = mac[2];		// device-specific parameter
+			buf[7] = mac[3];		// block descriptor length
+			memcpy(&buf[8], &mac[4], len - 4);
+		} else
+			memcpy(&buf[0], &mac[0], len);
 		if (op == 0x15 || op == 0x55)
-			enable_bufe(op == 0x55, &buf[0], len);
+			enable_bufe(true, &buf[0], host_len);
 	}
 
 	uint8 sense[18];
 	uint32 n = 0;
-	int status = ScsiPassExecute(d.pass, cdb, cdb_len, &buf[0], len,
-	                             len == 0 ? SCSI_PASS_NONE : data_in ? SCSI_PASS_IN : SCSI_PASS_OUT,
+	int dir = host_len == 0 ? SCSI_PASS_NONE : (data_in || six == 0x1a) ? SCSI_PASS_IN : SCSI_PASS_OUT;
+	int status = ScsiPassExecute(d.pass, six ? cdb10 : cdb, six ? 10 : cdb_len, &buf[0], host_len, dir,
 	                             pass_timeout(op), sense, n);
 #if DEBUG
 	{
@@ -779,6 +827,26 @@ static uint8 pass_command(scsi_disk &d, const uint8 *cdb, int cdb_len, const std
 		memcpy(d.pass_sense, sense, 18);
 		d.pass_sense_valid = true;
 	}
+	if (six == 0x1a) {	// 8-byte mode parameter header -> 4 bytes
+		if (n < 8 || !data_in) {
+			transferred = 0;
+			return status;
+		}
+		uint32 data_len = (buf[0] << 8) | buf[1];	// bytes after the length field
+		uint32 mdl = data_len >= 3 ? data_len - 3 : 0;
+		std::vector<uint8> reply(n - 4);
+		reply[0] = mdl > 255 ? 255 : mdl;
+		reply[1] = buf[2];			// medium type
+		reply[2] = buf[3];			// device-specific parameter
+		reply[3] = buf[7];			// block descriptor length
+		if (n > 8)
+			memcpy(&reply[4], &buf[8], n - 8);
+		uint32 out = reply.size() < cdb[4] ? reply.size() : cdb[4];
+		transferred = copy_to_mac(segs, &reply[0], out);
+		return status;
+	}
+	if (six == 0x15)
+		n = n >= 4 ? n - 4 : 0;
 	transferred = data_in && n ? copy_to_mac(segs, &buf[0], n) : n;
 	return status;
 }
