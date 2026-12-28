@@ -34,7 +34,7 @@ prefs_desc common_prefs_items[] = {
 	{"cdrom", TYPE_STRING, true,      "device/file names of Mac CD-ROM drive"},
 	{"extfs", TYPE_STRING, false,     "root path of ExtFS"},
 	{"scsidisk", TYPE_STRING, true,   "disk image with a partition map as a SCSI disk; \"<id>:path\" sets the SCSI ID"},
-	{"scsicdrom", TYPE_STRING, true,  "CD image in a SCSI CD-ROM drive; \"<id>:path\" sets the SCSI ID"},
+	{"scsicdrom", TYPE_STRING, true,  "CD image in a SCSI CD-ROM drive; \"<id>:path\" sets the SCSI ID, \"path,512\" makes the drive use 512-byte blocks"},
 	{"scsipass", TYPE_STRING, true,   "host CD/DVD drive passed through as a SCSI device (raw commands, for disc burning); \"<id>:\" + \"auto\", part of its name (macOS) or a drive letter (Windows)"},
 	{"scsi0", TYPE_STRING, false,     "SCSI target for Mac SCSI ID 0"},
 	{"scsi1", TYPE_STRING, false,     "SCSI target for Mac SCSI ID 1"},

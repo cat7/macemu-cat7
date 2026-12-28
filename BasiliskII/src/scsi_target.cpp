@@ -31,6 +31,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <string>
 #include <vector>
 
 #include "sysdeps.h"
@@ -67,7 +68,8 @@ struct scsi_disk {
 	bool cdrom;						// SCSI CD-ROM drive (read-only, removable, READ TOC)
 	loff_t size;					// image size in bytes
 	uint32 block_size;				// disks: 512, or what the image's driver descriptor map says;
-									// CD-ROMs: 2048, or 512 when selected by MODE SELECT
+									// CD-ROMs: 2048 (",512" after the path: 512),
+									// or what MODE SELECT selects
 	uint32 blocks;					// size / block_size
 	bool read_only;
 	uint8 sense_key, asc, ascq;		// pending sense data
@@ -184,6 +186,18 @@ void ScsiTargetInit(void)
 				read_only = true;
 				str++;
 			}
+			// ",512" after a CD image: the drive starts with 512-byte blocks,
+			// like many older SCSI CD-ROM drives (A/UX needs one). The Mac OS
+			// CD driver keeps the block size the drive starts with. Discs whose
+			// driver map counts 2048-byte blocks (Mac OS X CDs) can hang the
+			// ROM's driver loading at startup with 512.
+			std::string path = str;
+			bool cd512 = false;
+			if (cdrom && path.size() > 4 && path.compare(path.size() - 4, 4, ",512") == 0) {
+				path.resize(path.size() - 4);
+				cd512 = true;
+			}
+			str = path.c_str();
 			void *fh = Sys_open(str, read_only);
 			if (fh == NULL) {
 				printf("WARNING: Cannot open SCSI %s image %s\n", cdrom ? "CD-ROM" : "disk", str);
@@ -194,7 +208,7 @@ void ScsiTargetInit(void)
 			d.fh = fh;
 			d.cdrom = cdrom;
 			d.size = SysGetFileSize(fh);
-			uint32 bs = cdrom ? 2048 : 512;
+			uint32 bs = cdrom && !cd512 ? 2048 : 512;
 			uint8 ddm[4];
 			if (!cdrom && Sys_read(fh, ddm, 0, 4) == 4 && ddm[0] == 'E' && ddm[1] == 'R') {
 				uint32 ddm_bs = (ddm[2] << 8) | ddm[3];
