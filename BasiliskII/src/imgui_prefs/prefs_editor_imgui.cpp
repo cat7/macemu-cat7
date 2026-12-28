@@ -486,7 +486,6 @@ struct Volume {
 	std::string size;
 	int uid;		// stable ImGui ID while rows move
 	bool pass;		// a host CD/DVD drive passed through ("scsipass"), path = its name
-	bool cd512;		// SCSI CD-ROM drive with 512-byte blocks (",512")
 };
 
 static std::vector<Volume> volumes;
@@ -545,13 +544,13 @@ static int free_scsi_id(int self, bool cdrom)
 	return -1;
 }
 
-static void add_volume(const std::string &path, bool cdrom, bool scsi = false, int scsi_id = -1, bool pass = false, bool cd512 = false)
+static void add_volume(const std::string &path, bool cdrom, bool scsi = false, int scsi_id = -1, bool pass = false)
 {
 	for (auto &v : volumes)
 		if (v.path == path && v.pass == pass)
 			return;
 	static int next_uid = 1;
-	volumes.push_back({path, cdrom, scsi, scsi_id, pass ? "" : size_string(path), next_uid++, pass, cd512});
+	volumes.push_back({path, cdrom, scsi, scsi_id, pass ? "" : size_string(path), next_uid++, pass});
 }
 
 // A host CD/DVD drive on the emulated SCSI bus, at a CD-ROM ID
@@ -563,10 +562,6 @@ static void add_pass_drive(const std::string &spec)
 		v.scsi_id = free_scsi_id((int)volumes.size() - 1, true);
 }
 
-static bool ends_with_512(const std::string &path)
-{
-	return path.size() > 4 && path.compare(path.size() - 4, 4, ",512") == 0;
-}
 
 static void add_floppy(const std::string &path)
 {
@@ -592,11 +587,7 @@ static void load_volumes(void)
 				id = str[0] - '0';
 				str += 2;
 			}
-			std::string path = str;
-			bool cd512 = t == 1 && ends_with_512(path);
-			if (cd512)
-				path.resize(path.size() - 4);
-			add_volume(path, t >= 1, true, id, t == 2, cd512);
+			add_volume(str, t >= 1, true, id, t == 2);
 		}
 	// SCSI volumes without an ID in the prefs: as the emulator assigns them
 	for (int i = 0; i < (int)volumes.size(); i++)
@@ -632,8 +623,6 @@ static void store_volumes(void)
 		if (v.scsi) {
 			const char *name = v.pass ? "scsipass" : v.cdrom ? "scsicdrom" : "scsidisk";
 			std::string str = v.path;
-			if (v.cdrom && !v.pass && v.cd512)
-				str += ",512";
 			if (v.scsi_id >= 0 && v.scsi_id < 7)
 				str = std::to_string(v.scsi_id) + ":" + str;
 			PrefsAddString(name, str.c_str());
@@ -768,22 +757,20 @@ static void volume_list(void)
 	// Drag a row to reorder, drop files from the desktop onto the window to add them
 	const float list_h = ImGui::GetFrameHeightWithSpacing() * 7.5f;
 	ImGuiTableFlags flags = ImGuiTableFlags_BordersOuter | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY;
-	if (ImGui::BeginTable("volumes", 6, flags, ImVec2(0, list_h))) {
+	if (ImGui::BeginTable("volumes", 5, flags, ImVec2(0, list_h))) {
 		ImGui::TableSetupScrollFreeze(0, 1);
 		ImGui::TableSetupColumn("Location", ImGuiTableColumnFlags_WidthStretch);
 		ImGui::TableSetupColumn("CD-ROM", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableSetupColumn("SCSI", ImGuiTableColumnFlags_WidthFixed);
 		// ID: wide enough for the ID drop-down, also before any volume is on SCSI
 		ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, ui_em() * 3);
-		// "512": a SCSI CD-ROM drive that uses 512-byte blocks
-		ImGui::TableSetupColumn("512", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed);
 		// Headers: centered over the tick boxes and the ID
 		ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
-		for (int c = 0; c < 6; c++) {
+		for (int c = 0; c < 5; c++) {
 			ImGui::TableSetColumnIndex(c);
 			const char *name = ImGui::TableGetColumnName(c);
-			if (c >= 1 && c <= 4)
+			if (c >= 1 && c <= 3)
 				center_in_cell(ImGui::CalcTextSize(name).x);
 			ImGui::TableHeader(name);
 		}
@@ -847,11 +834,6 @@ static void volume_list(void)
 				}
 			}
 
-			// 512-byte blocks, as many older SCSI CD-ROM drives (A/UX needs
-			// one); 2048 otherwise, as Mac OS X CDs need to start up
-			ImGui::TableNextColumn();
-			if (v.scsi && v.cdrom && !v.pass)
-				cell_checkbox("##512", &v.cd512);
 
 			ImGui::TableNextColumn();
 			ImGui::AlignTextToFramePadding();
