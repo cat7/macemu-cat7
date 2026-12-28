@@ -51,6 +51,7 @@ extern char **environ;
 #include "imgui_impl_sdlrenderer3.h"
 
 #include "prefs.h"
+#include "drive_list.h"
 #if defined(SHEEPSHAVER) && defined(__APPLE__)
 #include "usb_list.h"
 #endif
@@ -484,6 +485,8 @@ struct Volume {
 	int scsi_id;	// 0..6, -1 = none
 	std::string size;
 	int uid;		// stable ImGui ID while rows move
+	bool pass;		// a host CD/DVD drive passed through ("scsipass"), path = its name
+	bool cd512;		// SCSI CD-ROM drive with 512-byte blocks (",512")
 };
 
 static std::vector<Volume> volumes;
@@ -542,13 +545,27 @@ static int free_scsi_id(int self, bool cdrom)
 	return -1;
 }
 
-static void add_volume(const std::string &path, bool cdrom, bool scsi = false, int scsi_id = -1)
+static void add_volume(const std::string &path, bool cdrom, bool scsi = false, int scsi_id = -1, bool pass = false, bool cd512 = false)
 {
 	for (auto &v : volumes)
-		if (v.path == path)
+		if (v.path == path && v.pass == pass)
 			return;
 	static int next_uid = 1;
-	volumes.push_back({path, cdrom, scsi, scsi_id, size_string(path), next_uid++});
+	volumes.push_back({path, cdrom, scsi, scsi_id, pass ? "" : size_string(path), next_uid++, pass, cd512});
+}
+
+// A host CD/DVD drive on the emulated SCSI bus, at a CD-ROM ID
+static void add_pass_drive(const std::string &spec)
+{
+	add_volume(spec, true, true, -1, true);
+	Volume &v = volumes.back();
+	if (v.pass && v.path == spec && v.scsi_id < 0)
+		v.scsi_id = free_scsi_id((int)volumes.size() - 1, true);
+}
+
+static bool ends_with_512(const std::string &path)
+{
+	return path.size() > 4 && path.compare(path.size() - 4, 4, ",512") == 0;
 }
 
 static void add_floppy(const std::string &path)
@@ -567,15 +584,19 @@ static void load_volumes(void)
 		add_volume(str, false);
 	for (int i = 0; (str = PrefsFindString("cdrom", i)) != NULL; i++)
 		add_volume(str, true);
-	const char *scsi_types[] = {"scsidisk", "scsicdrom"};
-	for (int t = 0; t < 2; t++)
+	const char *scsi_types[] = {"scsidisk", "scsicdrom", "scsipass"};
+	for (int t = 0; t < 3; t++)
 		for (int i = 0; (str = PrefsFindString(scsi_types[t], i)) != NULL; i++) {
 			int id = -1;
 			if (str[0] >= '0' && str[0] <= '6' && str[1] == ':') {
 				id = str[0] - '0';
 				str += 2;
 			}
-			add_volume(str, t == 1, true, id);
+			std::string path = str;
+			bool cd512 = t == 1 && ends_with_512(path);
+			if (cd512)
+				path.resize(path.size() - 4);
+			add_volume(path, t >= 1, true, id, t == 2, cd512);
 		}
 	// SCSI volumes without an ID in the prefs: as the emulator assigns them
 	for (int i = 0; i < (int)volumes.size(); i++)
@@ -599,24 +620,38 @@ static char volume_drive_letter(const Volume &v)
 
 #endif
 
+static bool usb_id_on_scsi(const std::string &id);
+
 static void store_volumes(void)
 {
-	const char *types[] = {"disk", "cdrom", "scsidisk", "scsicdrom", "floppy"};
+	const char *types[] = {"disk", "cdrom", "scsidisk", "scsicdrom", "scsipass", "floppy"};
 	for (auto t : types)
 		while (PrefsFindString(t))
 			PrefsRemoveItem(t);
 	for (auto &v : volumes) {
 		if (v.scsi) {
-			const char *name = v.cdrom ? "scsicdrom" : "scsidisk";
+			const char *name = v.pass ? "scsipass" : v.cdrom ? "scsicdrom" : "scsidisk";
+			std::string str = v.path;
+			if (v.cdrom && !v.pass && v.cd512)
+				str += ",512";
 			if (v.scsi_id >= 0 && v.scsi_id < 7)
-				PrefsAddString(name, (std::to_string(v.scsi_id) + ":" + v.path).c_str());
-			else
-				PrefsAddString(name, v.path.c_str());
+				str = std::to_string(v.scsi_id) + ":" + str;
+			PrefsAddString(name, str.c_str());
 		} else
 			PrefsAddString(v.cdrom ? "cdrom" : "disk", v.path.c_str());
 	}
 	for (auto &f : floppies)
 		PrefsAddString("floppy", f.c_str());
+
+	// A drive on the SCSI bus is not passed through as a USB device as well
+	if (known("usbdevice")) {
+		const char *str;
+		for (int i = 0; (str = PrefsFindString("usbdevice", i)) != NULL; )
+			if (usb_id_on_scsi(str))
+				PrefsRemoveItem("usbdevice", i);
+			else
+				i++;
+	}
 
 #ifdef _WIN32
 	// Host drives used as volumes stay out of "My Computer"
@@ -659,6 +694,63 @@ static std::vector<std::string> host_cdrom_drives(void)
 	return list;
 }
 
+#if !defined(__APPLE__) && !defined(_WIN32)
+// CD/DVD drives for "scsipass": not supported here
+std::vector<HostDrive> host_pass_drives(void)
+{
+	return std::vector<HostDrive>();
+}
+#endif
+
+// The host CD/DVD drives, listed once (again by the USB pane's "Refresh")
+static std::vector<HostDrive> pass_drives;
+static bool pass_drives_loaded = false;
+
+static const std::vector<HostDrive> &pass_drive_list(bool reload = false)
+{
+	if (!pass_drives_loaded || reload) {
+		pass_drives = host_pass_drives();
+		pass_drives_loaded = true;
+	}
+	return pass_drives;
+}
+
+// USB ID of the drive a "scsipass" value selects (as the emulator picks it:
+// the first drive whose name contains the value), empty if not on USB
+static std::string pass_usb_id(const std::string &spec)
+{
+	for (auto &d : pass_drive_list()) {
+		bool match = spec.empty() || spec == "auto";
+		for (size_t i = 0; !match && i + spec.size() <= d.name.size(); i++)
+			match = SDL_strncasecmp(d.name.c_str() + i, spec.c_str(), spec.size()) == 0;
+		if (match)
+			return d.usb_id;
+	}
+	return "";
+}
+
+// A host drive in the volume list (on the SCSI bus) is this USB device
+static bool usb_id_on_scsi(const std::string &id)
+{
+	for (auto &v : volumes)
+		if (v.pass && !id.empty() && SDL_strcasecmp(pass_usb_id(v.path).c_str(), id.c_str()) == 0)
+			return true;
+	return false;
+}
+
+// SheepShaver's USB passthrough takes this USB device ("usbuim" with a
+// matching "usbdevice")
+static bool usb_id_passed(const std::string &id)
+{
+	if (id.empty() || !known("usbdevice") || !PrefsFindBool("usbuim"))
+		return false;
+	const char *str;
+	for (int i = 0; (str = PrefsFindString("usbdevice", i)) != NULL; i++)
+		if (SDL_strcasecmp(str, id.c_str()) == 0)
+			return true;
+	return false;
+}
+
 // Rows of a list: no change on mouse-over, the selection color when clicked or selected
 static bool list_row(const char *id, bool selected)
 {
@@ -676,20 +768,22 @@ static void volume_list(void)
 	// Drag a row to reorder, drop files from the desktop onto the window to add them
 	const float list_h = ImGui::GetFrameHeightWithSpacing() * 7.5f;
 	ImGuiTableFlags flags = ImGuiTableFlags_BordersOuter | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY;
-	if (ImGui::BeginTable("volumes", 5, flags, ImVec2(0, list_h))) {
+	if (ImGui::BeginTable("volumes", 6, flags, ImVec2(0, list_h))) {
 		ImGui::TableSetupScrollFreeze(0, 1);
 		ImGui::TableSetupColumn("Location", ImGuiTableColumnFlags_WidthStretch);
 		ImGui::TableSetupColumn("CD-ROM", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableSetupColumn("SCSI", ImGuiTableColumnFlags_WidthFixed);
 		// ID: wide enough for the ID drop-down, also before any volume is on SCSI
 		ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, ui_em() * 3);
+		// "512": a SCSI CD-ROM drive that uses 512-byte blocks
+		ImGui::TableSetupColumn("512", ImGuiTableColumnFlags_WidthFixed);
 		ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed);
 		// Headers: centered over the tick boxes and the ID
 		ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
-		for (int c = 0; c < 5; c++) {
+		for (int c = 0; c < 6; c++) {
 			ImGui::TableSetColumnIndex(c);
 			const char *name = ImGui::TableGetColumnName(c);
-			if (c >= 1 && c <= 3)
+			if (c >= 1 && c <= 4)
 				center_in_cell(ImGui::CalcTextSize(name).x);
 			ImGui::TableHeader(name);
 		}
@@ -715,8 +809,10 @@ static void volume_list(void)
 				}
 			}
 			ImGui::SetCursorPos(ImVec2(pos.x, pos.y + ImGui::GetStyle().FramePadding.y));
-			path_text(v.path, w);
+			path_text(v.pass ? "Host drive " + v.path : v.path, w);
 
+			// A host drive is always a CD-ROM drive on the SCSI bus
+			ImGui::BeginDisabled(v.pass);
 			ImGui::TableNextColumn();
 			if (cell_checkbox("##cd", &v.cdrom) && v.scsi)
 				v.scsi_id = free_scsi_id(i, v.cdrom);		// SCSI CD-ROM drive: a CD-ROM ID
@@ -727,6 +823,7 @@ static void volume_list(void)
 			ImGui::TableNextColumn();
 			if (cell_checkbox("##scsi", &v.scsi))
 				v.scsi_id = v.scsi ? free_scsi_id(i, v.cdrom) : -1;
+			ImGui::EndDisabled();
 
 			// SCSI ID 0-6; a volume that had the new ID gets the old one
 			ImGui::TableNextColumn();
@@ -749,6 +846,12 @@ static void volume_list(void)
 					ImGui::EndCombo();
 				}
 			}
+
+			// 512-byte blocks, as many older SCSI CD-ROM drives (A/UX needs
+			// one); 2048 otherwise, as Mac OS X CDs need to start up
+			ImGui::TableNextColumn();
+			if (v.scsi && v.cdrom && !v.pass)
+				cell_checkbox("##512", &v.cd512);
 
 			ImGui::TableNextColumn();
 			ImGui::AlignTextToFramePadding();
@@ -941,7 +1044,7 @@ static void volumes_pane(void)
 			std::string lab = "SCSI " + std::to_string(id);
 			for (auto &v : volumes)
 				if (v.scsi && v.scsi_id == id) {
-					size_t slash = v.path.find_last_of("/\\");
+					size_t slash = v.pass ? std::string::npos : v.path.find_last_of("/\\");
 					lab += " (" + v.path.substr(slash == std::string::npos ? 0 : slash + 1) + ")";
 				}
 			items.push_back(lab);
@@ -970,6 +1073,35 @@ static void volumes_pane(void)
 		ImGui::SameLine();
 		if (ImGui::Button("Add to Volumes"))
 			add_volume(drives[drive], true);
+	}
+
+	// A host CD/DVD drive on the emulated SCSI bus: the Mac sends it raw SCSI
+	// commands, so it can burn discs (Toast, Disc Burner) and see the disc as
+	// a SCSI device; the host can't use the drive while the emulator runs
+	// A drive that is passed through as a USB device (USB pane) can't be added
+	if (known("scsipass") && !pass_drive_list().empty()) {
+		section("SCSI Passthrough");
+		static int pass = 0;
+		if (pass >= (int)pass_drives.size())
+			pass = 0;
+		label("Host CD/DVD Drive");
+		ImGui::SetNextItemWidth(ui_em() * 16);
+		ImGui::Combo("##pass", &pass, [](void *, int i) { return pass_drives[i].name.c_str(); }, NULL, (int)pass_drives.size());
+		ImGui::SameLine();
+		const HostDrive &d = pass_drives[pass];
+		bool added = false;
+		for (auto &v : volumes)
+			added |= v.pass && v.path == d.spec;
+		bool usb = usb_id_passed(d.usb_id);
+		ImGui::BeginDisabled(added || usb);
+		if (ImGui::Button("Add to SCSI Bus"))
+			add_pass_drive(d.spec);
+		ImGui::EndDisabled();
+		if (usb) {
+			ImGui::SameLine();
+			ImGui::AlignTextToFramePadding();
+			ImGui::TextDisabled("Passed through as a USB device");
+		}
 	}
 
 
@@ -1817,6 +1949,7 @@ static void usb_refresh(void)
 {
 	usb_rows.clear();
 	usb_selected = -1;
+	pass_drive_list(true);
 #if defined(_WIN32)
 	std::vector<std::string> lines;
 	usb_run_list(lines);
@@ -1947,8 +2080,11 @@ static void usb_pane(void)
 			if (list_row("##row", usb_selected == i))
 				usb_selected = i;
 			ImGui::SetCursorPos(pos);
-			ImGui::BeginDisabled(!r.can);
-			bool pass = r.can && usb_pref_has(r.id);
+			// A host CD/DVD drive on the SCSI bus (Volumes) can't be passed through here too
+			bool on_scsi = usb_id_on_scsi(r.id);
+			bool can = r.can && !on_scsi;
+			ImGui::BeginDisabled(!can);
+			bool pass = can && usb_pref_has(r.id);
 			if (cell_checkbox("##pass", &pass))
 				usb_set_pref(r.id, pass);
 			ImGui::TableNextColumn();
@@ -1959,7 +2095,7 @@ static void usb_pane(void)
 			ImGui::TextUnformatted(r.id.c_str());
 			ImGui::TableNextColumn();
 			ImGui::AlignTextToFramePadding();
-			ImGui::TextUnformatted(r.state.c_str());
+			ImGui::TextUnformatted(on_scsi ? "on the SCSI bus (Volumes)" : r.state.c_str());
 			ImGui::EndDisabled();
 			ImGui::PopID();
 		}

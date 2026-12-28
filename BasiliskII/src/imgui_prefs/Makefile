@@ -30,11 +30,11 @@ endif
 ifeq ($(OS),Windows_NT)
 PLATFORM = $(SRC)/Windows
 EXE = $(NAME).exe
-PLAT_SRCS = $(PLATFORM)/prefs_windows.cpp $(PLATFORM)/util_windows.cpp
+PLAT_SRCS = $(PLATFORM)/prefs_windows.cpp $(PLATFORM)/util_windows.cpp drive_list_windows.cpp
 # USE_JIT as in the emulator build: the JIT prefs get their defaults
 PLAT_DEFS = -DHAVE_CONFIG_H -DWIN32 $(if $(shell grep -l -e -DUSE_JIT $(PLATFORM)/Makefile),-DUSE_JIT)
 SDL_CFLAGS = $(shell pkg-config --cflags sdl3)
-SDL_LIBS = -static-libgcc -static-libstdc++ $(shell pkg-config --libs sdl3) -lwinspool
+SDL_LIBS = -static-libgcc -static-libstdc++ $(shell pkg-config --libs sdl3) -lwinspool -lsetupapi -lcfgmgr32
 else
 PLATFORM = $(SRC)/Unix
 EXE = $(NAME)
@@ -45,9 +45,10 @@ PLAT_DEFS = -DHAVE_CONFIG_H $(if $(shell grep -l -e -DUSE_JIT $(PLATFORM)/Makefi
 SDL_CFLAGS = $(shell pkg-config --cflags sdl3)
 SDL_LIBS = $(shell pkg-config --libs sdl3) $(if $(HAVE_CUPS),-lcups)
 ifeq ($(shell uname),Darwin)
-# vmnet interface list, the names macOS shows for interfaces, the USB device list
-PLAT_SRCS += usb_list_macosx.mm
-SDL_LIBS += -weak_framework vmnet -framework SystemConfiguration -framework CoreFoundation -framework Foundation
+# vmnet interface list, the names macOS shows for interfaces, the USB device list,
+# the CD/DVD drives for SCSI passthrough
+PLAT_SRCS += usb_list_macosx.mm drive_list_macosx.cpp
+SDL_LIBS += -weak_framework vmnet -framework SystemConfiguration -framework CoreFoundation -framework Foundation -framework IOKit
 endif
 endif
 

@@ -32,6 +32,7 @@
 #include <string.h>
 #include <string>
 #include "sysdeps.h"
+#include "prefs.h"
 #include "scsi_pass.h"
 
 #define DEBUG 0
@@ -87,6 +88,41 @@ static std::string reg_string(io_service_t s, CFStringRef key)
 	while (!out.empty() && out[out.size() - 1] == ' ')
 		out.erase(out.size() - 1);
 	return out;
+}
+
+// "VVVV:PPPP" of the USB device the drive is on, empty if none
+static std::string usb_id(io_service_t s)
+{
+	unsigned id[2] = {0, 0};
+	CFStringRef keys[2] = {CFSTR("idVendor"), CFSTR("idProduct")};
+	for (int i = 0; i < 2; i++) {
+		CFTypeRef v = IORegistryEntrySearchCFProperty(s, kIOServicePlane, keys[i], kCFAllocatorDefault,
+		                                              kIORegistryIterateRecursively | kIORegistryIterateParents);
+		if (v == NULL)
+			return "";
+		int n = 0;
+		if (CFGetTypeID(v) == CFNumberGetTypeID())
+			CFNumberGetValue((CFNumberRef)v, kCFNumberIntType, &n);
+		CFRelease(v);
+		id[i] = n & 0xffff;
+	}
+	char buf[16];
+	snprintf(buf, sizeof(buf), "%04x:%04x", id[0], id[1]);
+	return buf;
+}
+
+// The drive is a USB device that SheepShaver's USB passthrough takes
+// ("usbuim" with a matching "usbdevice"): it can't be on the SCSI bus too
+static bool taken_by_usb(io_service_t s)
+{
+	if (!PrefsFindBool("usbuim"))
+		return false;
+	std::string id = usb_id(s);
+	const char *str;
+	for (int i = 0; !id.empty() && (str = PrefsFindString("usbdevice", i)) != NULL; i++)
+		if (strcasecmp(str, id.c_str()) == 0)
+			return true;
+	return false;
 }
 
 static bool contains_nocase(const std::string &hay, const char *needle)
@@ -168,18 +204,25 @@ void *ScsiPassOpen(const char *spec)
 		return NULL;
 
 	io_service_t service = 0, s;
+	bool usb_taken = false;
 	while (service == 0 && (s = IOIteratorNext(iter)) != 0) {
 		std::string name = reg_string(s, CFSTR("Vendor Identification")) + " " + reg_string(s, CFSTR("Product Identification"));
 		D(bug("scsipass: found \"%s\"\n", name.c_str()));
-		if (spec_is_auto(spec) || contains_nocase(name, spec)) {
+		if (!spec_is_auto(spec) && !contains_nocase(name, spec))
+			IOObjectRelease(s);
+		else if (taken_by_usb(s)) {
+			printf("WARNING: scsipass: %s is passed through as a USB device (\"usbdevice\"), not on the SCSI bus\n", name.c_str());
+			IOObjectRelease(s);
+			usb_taken = true;
+		} else {
 			service = s;
 			printf("scsipass: using %s\n", name.c_str());
-		} else
-			IOObjectRelease(s);
+		}
 	}
 	IOObjectRelease(iter);
 	if (service == 0) {
-		printf("WARNING: scsipass: no CD/DVD drive matches \"%s\"\n", spec ? spec : "");
+		if (!usb_taken)
+			printf("WARNING: scsipass: no CD/DVD drive matches \"%s\"\n", spec ? spec : "");
 		return NULL;
 	}
 
